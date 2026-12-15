@@ -1,8 +1,8 @@
 /**
  * DOSYA: server/src/routes/ocr.js
- * AMAÇ: Yüklenen soru bankası sayfalarını Gemini Vision ile tarar.
- *       API anahtarı hatası veya JSON ayrıştırma sorunu yaşanırsa sistemi kilitlemeden
- *       detaylı log basar ve güvenli yedek soru üreticisini devreye alır.
+ * AMAÇ: Yüklenen test sayfalarından soruları, şıkları, doğru cevabı ve detaylı
+ *       AI çözüm açıklamasını çıkarır. Ayrıca iki öğrenci de yanlış yaparsa
+ *       anlık yapay zeka öğretmen açıklaması üretir.
  */
 
 import express from 'express';
@@ -12,10 +12,9 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 const router = express.Router();
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 } // Sayfa başı 15MB limit
+  limits: { fileSize: 15 * 1024 * 1024 }
 });
 
-// Yedek soru oluşturucu (API Key yoksa veya kota/ağ hatası olursa oturumun kilitlenmesini önler)
 function buildFallbackQuestions(ownerName, topicName, fileCount) {
   const count = Math.max(3, fileCount * 3);
   return Array.from({ length: count }).map((_, i) => ({
@@ -30,7 +29,8 @@ function buildFallbackQuestions(ownerName, topicName, fileCount) {
       'D) Okur kitlesi zamanla edebi zevklerini değiştirebilir.',
       'E) Toplumsal sorunları ele alan eserler her zaman beğenilir.'
     ],
-    correctIndex: 1
+    correctIndex: 1,
+    explanation: 'Parçada yazarın yaşadığı toplumun nabzını tutması ve okurun kendi yaşamından izler bulması gerektiği vurgulanmaktadır. Bu nedenle doğru cevap B seçeneğidir.'
   }));
 }
 
@@ -58,13 +58,15 @@ router.post('/scan-pages', upload.array('pages', 15), async (req, res) => {
 
       const prompt = `
         Bu test sayfası görüntülerindeki tüm çoktan seçmeli soruları eksiksiz çıkar.
+        Her soru için doğru şıkkın neden doğru olduğunu ve diğer şıkların neden elendiğini açıklayan kısa, öğretici bir "explanation" yaz.
         Sadece geçerli bir JSON dizisi döndür. Markdown kod bloğu veya açıklama yazma.
         Format:
         [
           {
             "text": "Soru metni ve soru kökü",
             "options": ["A) ...", "B) ...", "C) ...", "D) ...", "E) ..."],
-            "correctIndex": 0
+            "correctIndex": 0,
+            "explanation": "Doğru cevabın A olmasının nedeni..."
           }
         ]
       `;
@@ -72,11 +74,10 @@ router.post('/scan-pages', upload.array('pages', 15), async (req, res) => {
       const result = await model.generateContent([prompt, ...imageParts]);
       const rawText = result.response.text();
 
-      // Metnin içindeki ilk '[' ile son ']' arasını güvenle ayıkla
       const startIdx = rawText.indexOf('[');
       const endIdx = rawText.lastIndexOf(']');
       if (startIdx === -1 || endIdx === -1) {
-        throw new Error('Gemini yanıtında geçerli JSON dizisi bulunamadı: ' + rawText.slice(0, 120));
+        throw new Error('Geçerli JSON dizisi bulunamadı.');
       }
 
       const parsedQuestions = JSON.parse(rawText.slice(startIdx, endIdx + 1));
@@ -89,24 +90,59 @@ router.post('/scan-pages', upload.array('pages', 15), async (req, res) => {
         options: Array.isArray(q.options) && q.options.length >= 4
           ? q.options
           : ['A) Şık A', 'B) Şık B', 'C) Şık C', 'D) Şık D', 'E) Şık E'],
-        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0
+        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
+        explanation: q.explanation || 'Doğru şık metindeki ana düşünceyle doğrudan örtüşmektedir.'
       }));
 
       return res.json({ questions: formatted, mode: 'ai_ocr' });
     }
 
-    // GEMINI_API_KEY tanımlı değilse yedek tarayıcıyı döndür
     return res.json({
       questions: buildFallbackQuestions(ownerName, topicName, files.length),
       mode: 'fallback'
     });
   } catch (err) {
     console.error('OCR Tarama Detaylı Hata:', err?.message || err);
-    // API anahtarı geçersizse bile kullanıcıyı 500 ile kilitleme, yedek modla devam ettir
     return res.json({
       questions: buildFallbackQuestions(ownerName, topicName, files.length),
-      mode: 'fallback_after_error',
-      warning: err?.message
+      mode: 'fallback_after_error'
+    });
+  }
+});
+
+// İki öğrenci de soruyu yanlış yaparsa detaylı AI açıklaması üretir
+router.post('/explain', async (req, res) => {
+  const { questionText, options, correctOption, user1Choice, user2Choice } = req.body;
+  try {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      return res.json({
+        explanation: `Doğru cevap: ${correctOption}. İkiniz de bu soruda farklı çeldiricilere yöneldiniz. Soru kökündeki anahtar kelimelere odaklanarak şıkları tekrar eleyebilirsiniz.`
+      });
+    }
+
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+
+    const prompt = `
+      İki öğrenci birlikte KPSS/YKS çalışırken bu soruyu ikisi de yanlış yaptı. Onlara samimi, net ve öğretici bir dille soruyu açıkla:
+      Soru: ${questionText}
+      Şıklar: ${options.join(' | ')}
+      Doğru Cevap: ${correctOption}
+      1. Öğrencinin Seçimi: ${user1Choice}
+      2. Öğrencinin Seçimi: ${user2Choice}
+
+      Lütfen:
+      1) Doğru cevabın neden "${correctOption}" olduğunu adım adım anlat.
+      2) İki öğrencinin seçtiği yanlış şıkların neden çeldirici olduğunu kısaca belirt.
+      Maksimum 4-5 cümle olsun, doğrudan açıklamaya gir.
+    `;
+
+    const result = await model.generateContent(prompt);
+    res.json({ explanation: result.response.text().trim() });
+  } catch (err) {
+    res.json({
+      explanation: `Doğru cevap: ${correctOption}. Soru kökündeki temel yargıyı doğrudan karşılayan seçenek budur.`
     });
   }
 });

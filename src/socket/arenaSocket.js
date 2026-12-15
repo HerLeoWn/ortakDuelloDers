@@ -1,15 +1,14 @@
 /**
  * DOSYA: server/src/socket/arenaSocket.js
- * AMAÇ: İki kullanıcının gerçek zamanlı oda kurmasını, Yazı-Tura kurasını,
- *       harmanlanmış soru havuzunu, cevap kilidini ve canlı çizim tahtasını senkronize eder.
+ * AMAÇ: Oda kurma, canlı Yazı-Tura taraf senkronizasyonu, harmanlanmış soru havuzu,
+ *       cevap kilidi ve canlı çizim tahtasını yönetir.
  */
 
-const onlineUsers = new Map(); // userId -> socketId
-const activeRooms = new Map(); // roomId -> roomState
+const onlineUsers = new Map();
+const activeRooms = new Map();
 
 export function setupArenaSocket(io) {
   io.on('connection', (socket) => {
-    // Kullanıcı çevrimiçi olduğunda kaydet
     socket.on('register_online', ({ userId, userName }) => {
       onlineUsers.set(String(userId), socket.id);
       socket.userId = String(userId);
@@ -17,7 +16,7 @@ export function setupArenaSocket(io) {
       io.emit('online_users_update', Array.from(onlineUsers.keys()));
     });
 
-    // 1. Arkadaşa Ortak Ders Daveti Gönder
+    // 1. Canlı Ders Daveti Gönder
     socket.on('send_arena_invite', ({ fromUser, toUserId, myTopic }) => {
       const targetSocketId = onlineUsers.get(String(toUserId));
       const roomId = `room_${[fromUser.id, toUserId].sort().join('_')}`;
@@ -25,7 +24,14 @@ export function setupArenaSocket(io) {
       activeRooms.set(roomId, {
         roomId,
         players: {
-          [fromUser.id]: { id: fromUser.id, name: fromUser.name, topic: myTopic, questions: [], answer: null },
+          [fromUser.id]: {
+            id: fromUser.id,
+            name: fromUser.name,
+            topic: myTopic,
+            coinSide: 'Yazı',
+            questions: [],
+            answer: null
+          }
         },
         topicQueue: [],
         activeRound: 0,
@@ -45,15 +51,19 @@ export function setupArenaSocket(io) {
       socket.emit('room_updated', activeRooms.get(roomId));
     });
 
-    // 2. Daveti Kabul Et ve Kendi Konunu Seç
+    // 2. Daveti Kabul Et
     socket.on('accept_arena_invite', ({ roomId, user, partnerTopic }) => {
       const room = activeRooms.get(roomId);
       if (!room) return;
+
+      const existingPlayer = Object.values(room.players)[0];
+      const autoCoinSide = existingPlayer?.coinSide === 'Yazı' ? 'Tura' : 'Yazı';
 
       room.players[user.id] = {
         id: user.id,
         name: user.name,
         topic: partnerTopic,
+        coinSide: autoCoinSide,
         questions: [],
         answer: null
       };
@@ -62,34 +72,43 @@ export function setupArenaSocket(io) {
       io.to(roomId).emit('room_updated', room);
     });
 
-    // 3. Yazı - Tura Kurasını Sunucuda Çek (İki Ekranda Aynı Sonuç!)
-    socket.on('trigger_coin_toss', ({ roomId, callerId, callerSide }) => {
+    // 3. Canlı Yazı - Tura Taraf Değişimi (Biri Yazı seçerse diğeri otomatik Tura olur)
+    socket.on('select_coin_side', ({ roomId, userId, chosenSide }) => {
       const room = activeRooms.get(roomId);
       if (!room) return;
 
-      const playerIds = Object.keys(room.players);
-      const otherId = playerIds.find((id) => id !== String(callerId));
-      const caller = room.players[callerId];
-      const other = room.players[otherId];
+      const oppositeSide = chosenSide === 'Yazı' ? 'Tura' : 'Yazı';
+      Object.values(room.players).forEach((p) => {
+        p.coinSide = String(p.id) === String(userId) ? chosenSide : oppositeSide;
+      });
+
+      io.to(roomId).emit('room_updated', room);
+    });
+
+    // 4. Yazı - Tura Atışı
+    socket.on('trigger_coin_toss', ({ roomId }) => {
+      const room = activeRooms.get(roomId);
+      if (!room) return;
+
+      const players = Object.values(room.players);
+      if (players.length < 2) return;
 
       const landed = Math.random() < 0.5 ? 'Yazı' : 'Tura';
-      const isCallerWinner = landed === callerSide;
+      const winner = players.find((p) => p.coinSide === landed) || players[0];
+      const loser = players.find((p) => p.id !== winner.id) || players[1];
 
-      const firstTopic = isCallerWinner ? caller.topic : other.topic;
-      const secondTopic = isCallerWinner ? other.topic : caller.topic;
-
-      room.topicQueue = [firstTopic, secondTopic];
+      room.topicQueue = [winner.topic, loser.topic];
       room.activeRound = 0;
 
       io.to(roomId).emit('coin_toss_result', {
         coinLanded: landed,
-        winnerName: isCallerWinner ? caller.name : other.name,
-        firstTopic,
-        secondTopic
+        winnerName: winner.name,
+        firstTopic: winner.topic,
+        secondTopic: loser.topic
       });
     });
 
-    // 4. Taranan Soruları Odaya Ekle ve İki Taraf Hazırsa Harmanla
+    // 5. Taranan Soruları Ekle ve Harmanla
     socket.on('submit_scanned_questions', ({ roomId, userId, questions }) => {
       const room = activeRooms.get(roomId);
       if (!room || !room.players[userId]) return;
@@ -97,7 +116,6 @@ export function setupArenaSocket(io) {
       room.players[userId].questions = questions;
       const allPlayers = Object.values(room.players);
 
-      // İki oyuncu da sorularını yüklediyse rastgele harmanla (Shuffle)
       if (allPlayers.length === 2 && allPlayers.every((p) => p.questions.length > 0)) {
         const combined = [...allPlayers[0].questions, ...allPlayers[1].questions];
         for (let i = combined.length - 1; i > 0; i--) {
@@ -118,7 +136,7 @@ export function setupArenaSocket(io) {
       }
     });
 
-    // 5. Şık İşaretleme (İkisi de Bitirmeden Sonraki Soruya Geçilemez)
+    // 6. Cevap Gönderme
     socket.on('submit_answer', ({ roomId, userId, answerIndex }) => {
       const room = activeRooms.get(roomId);
       if (!room || !room.players[userId]) return;
@@ -127,13 +145,13 @@ export function setupArenaSocket(io) {
       io.to(roomId).emit('answers_updated', room.players);
     });
 
-    // 6. Sonraki Soruya veya 2. Tura Geçiş
+    // 7. Sonraki Soru / 2. Tur
     socket.on('next_question', ({ roomId }) => {
       const room = activeRooms.get(roomId);
       if (!room) return;
 
       const allPlayers = Object.values(room.players);
-      if (!allPlayers.every((p) => p.answer !== null)) return; // Kilit kontrolü
+      if (!allPlayers.every((p) => p.answer !== null)) return;
 
       if (room.currentIdx < room.mergedQuestions.length - 1) {
         room.currentIdx += 1;
@@ -143,7 +161,6 @@ export function setupArenaSocket(io) {
           players: room.players
         });
       } else if (room.activeRound === 0 && room.topicQueue.length > 1) {
-        // 1. Tur bitti -> 2. Tur (Kaybedenin konusuna geç)
         room.activeRound = 1;
         room.currentIdx = 0;
         room.mergedQuestions = [];
@@ -160,7 +177,7 @@ export function setupArenaSocket(io) {
       }
     });
 
-    // 7. Yazılı Açıklama & Canlı Tuval (Paint) Senkronizasyonu
+    // 8. Mesaj & Canlı Tuval
     socket.on('send_explanation_note', ({ roomId, sender, text }) => {
       io.to(roomId).emit('receive_explanation_note', { sender, text });
     });
