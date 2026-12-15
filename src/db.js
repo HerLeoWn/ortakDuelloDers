@@ -1,6 +1,7 @@
 /**
  * DOSYA: server/src/db.js
- * AMAÇ: Railway PostgreSQL bağlantısını kurar ve uygulama tablolarını otomatik oluşturur.
+ * AMAÇ: PostgreSQL üzerinde kullanıcılar, arkadaşlıklar, düello geçmişi
+ *       ve ders bazlı gruplandırılmış "Notlarım" (study_notes) tablolarını oluşturur.
  */
 
 import pg from 'pg';
@@ -30,8 +31,12 @@ export async function initDatabase() {
         track VARCHAR(50) DEFAULT '',
         avatar_url TEXT,
         funny_title JSONB DEFAULT '{"id":"coffee","label":"Kahveyle Hayatta Kalan","iconName":"Coffee"}',
-        motto TEXT DEFAULT 'Bu sene o sınav kazanılacak, başka yolu yok!',
+        motto TEXT DEFAULT 'Hedefe adım adım ilerliyoruz.',
         roadmap JSONB DEFAULT '[]',
+        streak_days INTEGER DEFAULT 1,
+        total_solved INTEGER DEFAULT 0,
+        total_correct INTEGER DEFAULT 0,
+        canvas_used_count INTEGER DEFAULT 0,
         created_at TIMESTAMP DEFAULT NOW()
       );
 
@@ -42,8 +47,31 @@ export async function initDatabase() {
         created_at TIMESTAMP DEFAULT NOW(),
         UNIQUE(user_id, friend_id)
       );
+
+      CREATE TABLE IF NOT EXISTS duel_history (
+        id SERIAL PRIMARY KEY,
+        player1_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        player2_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        topic_name VARCHAR(200) NOT NULL,
+        player1_score INTEGER DEFAULT 0,
+        player2_score INTEGER DEFAULT 0,
+        total_questions INTEGER DEFAULT 0,
+        played_at TIMESTAMP DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS study_notes (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        subject_group VARCHAR(120) NOT NULL,
+        topic_title VARCHAR(200) NOT NULL,
+        question_text TEXT NOT NULL,
+        correct_answer TEXT NOT NULL,
+        user_note TEXT NOT NULL,
+        explained_by VARCHAR(100),
+        created_at TIMESTAMP DEFAULT NOW()
+      );
     `);
-    console.log('Railway PostgreSQL tabloları başarıyla doğrulandı.');
+    console.log('Railway PostgreSQL tüm tablolar (study_notes dahil) hazır.');
   } finally {
     client.release();
   }

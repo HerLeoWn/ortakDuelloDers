@@ -1,7 +1,7 @@
 /**
  * DOSYA: server/src/socket/arenaSocket.js
- * AMAÇ: Oda kurma, canlı Yazı-Tura taraf senkronizasyonu, harmanlanmış soru havuzu,
- *       cevap kilidi ve canlı çizim tahtasını yönetir.
+ * AMAÇ: Oda kurma, canlı Yazı-Tura, harmanlanmış sorular, ÇİFT ONAYLI sonraki soru kilidi
+ *       (iki kişi de onaylamadan geçiş olmaz) ve canlı tuval senkronizasyonunu yönetir.
  */
 
 const onlineUsers = new Map();
@@ -16,7 +16,6 @@ export function setupArenaSocket(io) {
       io.emit('online_users_update', Array.from(onlineUsers.keys()));
     });
 
-    // 1. Canlı Ders Daveti Gönder
     socket.on('send_arena_invite', ({ fromUser, toUserId, myTopic }) => {
       const targetSocketId = onlineUsers.get(String(toUserId));
       const roomId = `room_${[fromUser.id, toUserId].sort().join('_')}`;
@@ -30,7 +29,8 @@ export function setupArenaSocket(io) {
             topic: myTopic,
             coinSide: 'Yazı',
             questions: [],
-            answer: null
+            answer: null,
+            readyForNext: false
           }
         },
         topicQueue: [],
@@ -51,7 +51,6 @@ export function setupArenaSocket(io) {
       socket.emit('room_updated', activeRooms.get(roomId));
     });
 
-    // 2. Daveti Kabul Et
     socket.on('accept_arena_invite', ({ roomId, user, partnerTopic }) => {
       const room = activeRooms.get(roomId);
       if (!room) return;
@@ -65,14 +64,14 @@ export function setupArenaSocket(io) {
         topic: partnerTopic,
         coinSide: autoCoinSide,
         questions: [],
-        answer: null
+        answer: null,
+        readyForNext: false
       };
 
       socket.join(roomId);
       io.to(roomId).emit('room_updated', room);
     });
 
-    // 3. Canlı Yazı - Tura Taraf Değişimi (Biri Yazı seçerse diğeri otomatik Tura olur)
     socket.on('select_coin_side', ({ roomId, userId, chosenSide }) => {
       const room = activeRooms.get(roomId);
       if (!room) return;
@@ -85,7 +84,6 @@ export function setupArenaSocket(io) {
       io.to(roomId).emit('room_updated', room);
     });
 
-    // 4. Yazı - Tura Atışı
     socket.on('trigger_coin_toss', ({ roomId }) => {
       const room = activeRooms.get(roomId);
       if (!room) return;
@@ -108,7 +106,6 @@ export function setupArenaSocket(io) {
       });
     });
 
-    // 5. Taranan Soruları Ekle ve Harmanla
     socket.on('submit_scanned_questions', ({ roomId, userId, questions }) => {
       const room = activeRooms.get(roomId);
       if (!room || !room.players[userId]) return;
@@ -124,7 +121,10 @@ export function setupArenaSocket(io) {
         }
         room.mergedQuestions = combined;
         room.currentIdx = 0;
-        allPlayers.forEach((p) => { p.answer = null; });
+        allPlayers.forEach((p) => {
+          p.answer = null;
+          p.readyForNext = false;
+        });
 
         io.to(roomId).emit('session_ready', {
           topicName: room.topicQueue[room.activeRound],
@@ -136,7 +136,6 @@ export function setupArenaSocket(io) {
       }
     });
 
-    // 6. Cevap Gönderme
     socket.on('submit_answer', ({ roomId, userId, answerIndex }) => {
       const room = activeRooms.get(roomId);
       if (!room || !room.players[userId]) return;
@@ -145,28 +144,55 @@ export function setupArenaSocket(io) {
       io.to(roomId).emit('answers_updated', room.players);
     });
 
-    // 7. Sonraki Soru / 2. Tur
-    socket.on('next_question', ({ roomId }) => {
+    // İKİ KİŞİLİ ONAYLI SONRAKİ SORU GEÇİŞİ (Çakışma Önleyici)
+    socket.on('confirm_next_question', ({ roomId, userId }) => {
+      const room = activeRooms.get(roomId);
+      if (!room || !room.players[userId]) return;
+
+      const allPlayers = Object.values(room.players);
+      if (!allPlayers.every((p) => p.answer !== null)) return; // İkisi de cevaplamadan basılamaz
+
+      room.players[userId].readyForNext = true;
+
+      // Eğer iki oyuncu da "Sonraki Soru / Bitir" onayını verdiyse geçişi yap
+      if (allPlayers.length === 2 && allPlayers.every((p) => p.readyForNext)) {
+        if (room.currentIdx < room.mergedQuestions.length - 1) {
+          room.currentIdx += 1;
+          allPlayers.forEach((p) => {
+            p.answer = null;
+            p.readyForNext = false;
+          });
+          io.to(roomId).emit('move_to_question', {
+            currentIdx: room.currentIdx,
+            players: room.players
+          });
+        } else {
+          // Turdaki tüm sorular bitti -> Önce Karne / Sonuç Özeti ekranını aç!
+          io.to(roomId).emit('round_summary_ready', {
+            hasSecondRound: room.activeRound === 0 && room.topicQueue.length > 1,
+            secondTopic: room.topicQueue[1] || null
+          });
+        }
+      } else {
+        // Henüz tek kişi bastıysa diğerine "Onaylandı, arkadaşın bekleniyor" bilgisini gönder
+        io.to(roomId).emit('next_confirm_updated', room.players);
+      }
+    });
+
+    // Karne ekranından sonra 2. Tura veya Bitişe geçiş
+    socket.on('proceed_after_summary', ({ roomId }) => {
       const room = activeRooms.get(roomId);
       if (!room) return;
 
       const allPlayers = Object.values(room.players);
-      if (!allPlayers.every((p) => p.answer !== null)) return;
-
-      if (room.currentIdx < room.mergedQuestions.length - 1) {
-        room.currentIdx += 1;
-        allPlayers.forEach((p) => { p.answer = null; });
-        io.to(roomId).emit('move_to_question', {
-          currentIdx: room.currentIdx,
-          players: room.players
-        });
-      } else if (room.activeRound === 0 && room.topicQueue.length > 1) {
+      if (room.activeRound === 0 && room.topicQueue.length > 1) {
         room.activeRound = 1;
         room.currentIdx = 0;
         room.mergedQuestions = [];
         allPlayers.forEach((p) => {
           p.questions = [];
           p.answer = null;
+          p.readyForNext = false;
         });
         io.to(roomId).emit('start_second_round', {
           nextTopic: room.topicQueue[1],
@@ -177,7 +203,6 @@ export function setupArenaSocket(io) {
       }
     });
 
-    // 8. Mesaj & Canlı Tuval
     socket.on('send_explanation_note', ({ roomId, sender, text }) => {
       io.to(roomId).emit('receive_explanation_note', { sender, text });
     });
