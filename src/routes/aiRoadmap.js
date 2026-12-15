@@ -1,7 +1,8 @@
 /**
  * DOSYA: server/src/routes/aiRoadmap.js
- * AMAÇ: Seçilen sınava (KPSS, YKS, DGS, ALES, LGS) ve alana göre güncel müfredattaki
- *       tüm dersleri ve alt konuları yapay zeka ile eksiksiz oluşturur (Sıfır emoji).
+ * AMAÇ: Google AI Studio (Gemini) API kullanarak seçilen sınavın (YKS, KPSS, DGS, ALES, LGS)
+ *       oturumlarını (TYT / AYT / GY / GK), her bir dersini ayrı ayrı (Fizik, Kimya, Biyoloji vb.)
+ *       ve her dersin alt konularını eksiksiz JSON formatında oluşturur.
  */
 
 import express from 'express';
@@ -16,50 +17,57 @@ router.post('/generate', async (req, res) => {
   try {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
-      return res.json({ roadmap: null, source: 'fallback' });
+      console.warn('GEMINI_API_KEY bulunamadı, yerel müfredat kullanılacak.');
+      return res.json({ roadmap: null, source: 'no_api_key' });
     }
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+    const model = genAI.getGenerativeModel({
+      model: 'gemini-2.5-flash',
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.2,
+      }
+    });
 
     const prompt = `
-      Türkiye'deki "${examLabel}" sınavının güncel ÖSYM / MEB müfredatındaki TÜM dersleri ve o derslerin altında çıkan TÜM konuları eksiksiz listele.
-      Örnek yapı:
-      - Türkçe dersi altında: Sözcükte Anlam, Cümlede Anlam, Paragrafta Anlam, Ses Bilgisi, Yazım Kuralları, Noktalama İşaretleri, Sözcük Türleri, Cümlenin Ögeleri, Anlatım Bozuklukları, Sözel Mantık...
-      - Matematik, Tarih, Coğrafya, Vatandaşlık veya seçilen alana (Sayısal/EA/Sözel/Dil/LGS/DGS/ALES) ait diğer tüm dersler de aynı detayda olmalı.
+      Türkiye'deki "${examLabel}" sınavının güncel ÖSYM / MEB müfredatındaki TÜM oturumları, her oturumdaki TÜM dersleri AYRI AYRI ve her dersin altındaki TÜM sınav konularını eksiksiz oluştur.
 
-      Kesin Kurallar:
-      1) Hiçbir yerde EMOJİ kullanma.
-      2) Sadece geçerli bir JSON dizisi döndür, markdown veya ekstra açıklama yazma.
-      Format:
+      ÖNEMLİ YAPISAL KURALLAR:
+      1. Dersleri asla birleştirme! Fizik, Kimya, Biyoloji, Tarih, Coğrafya, Felsefe, Din Kültürü, Türkçe, Matematik, Edebiyat her biri AYRI bir ders nesnesi olmalı.
+      2. Eğer sınav YKS ise:
+         - "category" değeri "TYT" olan dersler: TYT Türkçe, TYT Matematik, TYT Geometri, TYT Fizik, TYT Kimya, TYT Biyoloji, TYT Tarih, TYT Coğrafya, TYT Felsefe, TYT Din Kültürü.
+         - "category" değeri "AYT" olan dersler: Seçilen alana (${track || 'Sayısal'}) uygun AYT dersleri (örneğin Sayısal ise AYT Matematik, AYT Geometri, AYT Fizik, AYT Kimya, AYT Biyoloji; Eşit Ağırlık ise AYT Matematik, AYT Edebiyat, AYT Tarih-1, AYT Coğrafya-1; Sözel ise AYT Edebiyat, AYT Tarih-1, AYT Tarih-2, AYT Coğrafya-1, AYT Coğrafya-2, AYT Felsefe Grubu, AYT Din).
+      3. Eğer sınav KPSS ise "category" değerleri "Genel Yetenek" ve "Genel Kültür" olsun; dersler Türkçe, Matematik, Geometri, Tarih, Coğrafya, Vatandaşlık şeklinde ayrı ayrı olsun.
+      4. Her dersin "topics" dizisinde o dersten sınavda çıkan TÜM gerçek konular (en az 8-15 konu) yer alsın.
+      5. Hiçbir yerde EMOJİ kullanma.
+
+      Döndüreceğin JSON formatı birebir şu şemada bir dizi olmalı:
       [
         {
-          "id": "ders-1",
-          "category": "Genel Yetenek",
+          "id": "tyt-turkce",
+          "category": "TYT",
           "subject": "Türkçe",
           "topics": [
-            { "id": "t-1-1", "title": "Sözcükte Anlam", "status": "todo" },
-            { "id": "t-1-2", "title": "Cümlede Anlam", "status": "todo" },
-            { "id": "t-1-3", "title": "Paragrafta Anlam", "status": "todo" }
+            { "id": "tyt-tr-1", "title": "Sözcükte Anlam", "status": "todo" },
+            { "id": "tyt-tr-2", "title": "Cümlede Anlam", "status": "todo" },
+            { "id": "tyt-tr-3", "title": "Paragrafta Anlam", "status": "todo" }
           ]
         }
       ]
     `;
 
     const result = await model.generateContent(prompt);
-    const rawText = result.response.text();
-    const startIdx = rawText.indexOf('[');
-    const endIdx = rawText.lastIndexOf(']');
+    const parsed = JSON.parse(result.response.text());
 
-    if (startIdx === -1 || endIdx === -1) {
-      throw new Error('AI Roadmap JSON ayrıştırılamadı.');
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      throw new Error('AI boş müfredat döndürdü.');
     }
 
-    const parsed = JSON.parse(rawText.slice(startIdx, endIdx + 1));
     res.json({ roadmap: parsed, source: 'ai' });
   } catch (err) {
-    console.error('AI Roadmap Hatası:', err?.message || err);
-    res.json({ roadmap: null, source: 'fallback' });
+    console.error('AI Roadmap Üretim Hatası:', err?.message || err);
+    res.json({ roadmap: null, source: 'fallback', error: err?.message });
   }
 });
 
