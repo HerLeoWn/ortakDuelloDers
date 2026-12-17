@@ -10,6 +10,7 @@ import ocrRoutes from './routes/ocr.js';
 import statsRoutes from './routes/stats.js';
 import aiRoadmapRoutes from './routes/aiRoadmap.js';
 import notesRoutes from './routes/notes.js';
+import mockExamsRoutes from './routes/mockExams.js';
 import { setupArenaSocket } from './socket/arenaSocket.js';
 
 dotenv.config();
@@ -27,6 +28,7 @@ app.use('/api/ocr', ocrRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/roadmap', aiRoadmapRoutes);
 app.use('/api/notes', notesRoutes);
+app.use('/api/mock-exams', mockExamsRoutes);
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 
 setupArenaSocket(io);

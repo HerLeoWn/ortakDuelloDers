@@ -67,6 +67,21 @@ export async function initDatabase() {
         explained_by VARCHAR(100),
         created_at TIMESTAMP DEFAULT NOW()
       );
+
+      CREATE TABLE IF NOT EXISTS mock_exams (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        title VARCHAR(180) NOT NULL,
+        exam_type VARCHAR(60) NOT NULL,
+        source VARCHAR(30) DEFAULT 'manual',
+        duration_minutes INTEGER DEFAULT 0,
+        subjects JSONB DEFAULT '[]',
+        total_correct INTEGER DEFAULT 0,
+        total_wrong INTEGER DEFAULT 0,
+        total_blank INTEGER DEFAULT 0,
+        total_net NUMERIC(6,2) DEFAULT 0,
+        taken_at TIMESTAMP DEFAULT NOW()
+      );
     `);
     console.log('Railway PostgreSQL tabloları hazır.');
   } finally {
