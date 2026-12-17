@@ -18,6 +18,7 @@ async function callOpenAICompatible({ url, apiKey, model, prompt, jsonMode = fal
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(12000),
   });
 
   if (!res.ok) {

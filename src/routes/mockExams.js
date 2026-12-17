@@ -86,20 +86,19 @@ router.post('/generate-ai', async (req, res) => {
       batches.push(Math.min(batchSize, rem));
     }
 
-    const allQuestions = [];
-    for (let b = 0; b < batches.length; b++) {
-      const n = batches[b];
-      const prompt = `Türkiye "${examLabel}" sınavı için SADECE "${cleanSubject}" dersinden ${n} adet özgün çoktan seçmeli soru üret.
+    const results = await Promise.all(
+      batches.map(async (n) => {
+        const prompt = `Türkiye "${examLabel}" sınavı için SADECE "${cleanSubject}" dersinden ${n} adet özgün çoktan seçmeli soru üret.
 - Diğer derslerden soru ekleme, hepsi "${cleanSubject}" olsun.
 - Emoji kullanma, metin içinde çift tırnak yerine tek tırnak kullan.
 - Token tasarrufu için çözüm açıklaması (explanation) YAZMA.
 - Sadece geçerli JSON dizisi döndür:
 [{"subject":"${cleanSubject}","topic":"Alt konu","text":"Soru metni","options":["A) ...","B) ...","C) ...","D) ...","E) ..."],"correctIndex":0}]`;
-
-      const rawText = await generateUnifiedText({ prompt, jsonMode: true });
-      const parsed = parseJsonArray(rawText);
-      if (Array.isArray(parsed)) allQuestions.push(...parsed);
-    }
+        const rawText = await generateUnifiedText({ prompt, jsonMode: true });
+        return parseJsonArray(rawText);
+      })
+    );
+    const allQuestions = results.flat().filter(Boolean);
 
     if (allQuestions.length === 0) throw new Error('Soru üretilemedi.');
     const trimmed = allQuestions.slice(0, totalCount);
