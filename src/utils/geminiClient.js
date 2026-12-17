@@ -17,7 +17,7 @@ let keyCursor = 0;
  * 429 (kota) veya geçici hata olursa otomatik sonraki anahtara geçer.
  */
 export async function generateWithKeyPool({
-  modelName = 'gemini-2.5-flash',
+  modelName = 'gemini-3.5-flash-lite',
   generationConfig = {},
   contents
 }) {

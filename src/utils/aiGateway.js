@@ -39,7 +39,7 @@ async function callOpenAICompatible({ url, apiKey, model, prompt, jsonMode = fal
  * 4) OPENROUTER_API_KEY
  * Sırayla dener, biri kota/hata verirse otomatik sonrakine geçer.
  */
-export async function generateUnifiedText({ prompt, jsonMode = false, modelName = 'gemini-2.5-flash' }) {
+export async function generateUnifiedText({ prompt, jsonMode = false, modelName = 'gemini-3.5-flash-lite' }) {
   const providers = [];
 
   if (process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEYS) {
@@ -79,7 +79,7 @@ export async function generateUnifiedText({ prompt, jsonMode = false, modelName 
         callOpenAICompatible({
           url: 'https://api.groq.com/openai/v1/chat/completions',
           apiKey: process.env.GROQ_API_KEY.trim(),
-          model: process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile',
+          model: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b',
           prompt,
           jsonMode: false,
         }),
@@ -93,7 +93,7 @@ export async function generateUnifiedText({ prompt, jsonMode = false, modelName 
         callOpenAICompatible({
           url: 'https://openrouter.ai/api/v1/chat/completions',
           apiKey: process.env.OPENROUTER_API_KEY.trim(),
-          model: process.env.OPENROUTER_MODEL?.trim() || 'meta-llama/llama-3.3-70b-instruct:free',
+          model: process.env.OPENROUTER_MODEL?.trim() || 'openrouter/free',
           prompt,
           jsonMode: false,
         }),
