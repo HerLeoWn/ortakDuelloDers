@@ -1,5 +1,6 @@
 export const onlineUsers = new Map();
 const activeRooms = new Map();
+const focusStates = new Map();
 
 export function setupArenaSocket(io) {
   io.on('connection', (socket) => {
@@ -9,6 +10,7 @@ export function setupArenaSocket(io) {
       socket.userId = uid;
       socket.userName = userName;
       io.emit('online_users_update', Array.from(onlineUsers.keys()));
+      socket.emit('focus_states_update', Array.from(focusStates.values()));
 
       for (const [roomId, room] of activeRooms.entries()) {
         if (room.players && room.players[uid]) {
@@ -21,6 +23,18 @@ export function setupArenaSocket(io) {
           break;
         }
       }
+    });
+
+    socket.on('update_focus_status', (data) => {
+      const uid = String(data.userId || socket.userId);
+      if (!uid) return;
+      focusStates.set(uid, { ...data, userId: uid, updatedAt: Date.now() });
+      io.emit('focus_states_update', Array.from(focusStates.values()));
+    });
+
+    socket.on('clear_focus_status', ({ userId }) => {
+      focusStates.delete(String(userId || socket.userId));
+      io.emit('focus_states_update', Array.from(focusStates.values()));
     });
 
     socket.on('send_arena_invite', ({ fromUser, toUserId, myTopic }) => {
@@ -38,9 +52,7 @@ export function setupArenaSocket(io) {
         topicQueue: [], activeRound: 0, mergedQuestions: [], currentIdx: 0, chatNotes: []
       });
       socket.join(roomId);
-      if (targetSocketId) {
-        io.to(targetSocketId).emit('receive_arena_invite', { roomId, fromUser, topic: myTopic });
-      }
+      if (targetSocketId) io.to(targetSocketId).emit('receive_arena_invite', { roomId, fromUser, topic: myTopic });
       socket.emit('room_updated', activeRooms.get(roomId));
     });
 
@@ -62,9 +74,7 @@ export function setupArenaSocket(io) {
       const room = activeRooms.get(roomId);
       if (!room) return;
       const opp = chosenSide === 'Yazı' ? 'Tura' : 'Yazı';
-      Object.values(room.players).forEach((p) => {
-        p.coinSide = String(p.id) === String(userId) ? chosenSide : opp;
-      });
+      Object.values(room.players).forEach((p) => { p.coinSide = String(p.id) === String(userId) ? chosenSide : opp; });
       io.to(roomId).emit('room_updated', room);
     });
 
@@ -79,8 +89,7 @@ export function setupArenaSocket(io) {
       room.topicQueue = [winner.topic, loser.topic];
       room.activeRound = 0; room.stage = 'upload';
       io.to(roomId).emit('coin_toss_result', {
-        coinLanded: landed, winnerName: winner.name,
-        firstTopic: winner.topic, secondTopic: loser.topic
+        coinLanded: landed, winnerName: winner.name, firstTopic: winner.topic, secondTopic: loser.topic
       });
     });
 
@@ -95,12 +104,10 @@ export function setupArenaSocket(io) {
           const j = Math.floor(Math.random() * (i + 1));
           [combined[i], combined[j]] = [combined[j], combined[i]];
         }
-        room.mergedQuestions = combined;
-        room.currentIdx = 0; room.stage = 'solving'; room.chatNotes = [];
+        room.mergedQuestions = combined; room.currentIdx = 0; room.stage = 'solving'; room.chatNotes = [];
         allPlayers.forEach((p) => { p.answer = null; p.score = 0; p.readyForNext = false; });
         io.to(roomId).emit('session_ready', {
-          topicName: room.topicQueue[room.activeRound],
-          totalQuestions: combined.length, questions: combined
+          topicName: room.topicQueue[room.activeRound], totalQuestions: combined.length, questions: combined
         });
       } else {
         io.to(roomId).emit('room_updated', room);
@@ -155,7 +162,6 @@ export function setupArenaSocket(io) {
       }
     });
 
-    // Biri ayrıldığında hem odaya hem de karşı tarafın socket ID'sine kesin çıkış gönder
     socket.on('leave_room', ({ roomId, userId, userName }) => {
       const room = activeRooms.get(roomId);
       const leaverName = userName || socket.userName || 'Arkadaşın';
@@ -186,7 +192,9 @@ export function setupArenaSocket(io) {
     socket.on('disconnect', () => {
       if (socket.userId) {
         onlineUsers.delete(socket.userId);
+        focusStates.delete(socket.userId);
         io.emit('online_users_update', Array.from(onlineUsers.keys()));
+        io.emit('focus_states_update', Array.from(focusStates.values()));
         for (const [roomId, room] of activeRooms.entries()) {
           if (room.players && room.players[socket.userId]) {
             room.players[socket.userId].isDisconnected = true;
