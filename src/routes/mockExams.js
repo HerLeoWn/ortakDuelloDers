@@ -1,10 +1,22 @@
 import express from 'express';
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import { pool } from '../db.js';
+import { generateUnifiedText } from '../utils/aiGateway.js';
 
 const router = express.Router();
 
-// Kullanıcının deneme geçmişini getir
+function parseJsonArray(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
+  const start = cleaned.indexOf('[');
+  const end = cleaned.lastIndexOf(']');
+  if (start === -1 || end === -1 || end <= start) {
+    throw new Error('Geçerli JSON dizisi bulunamadı.');
+  }
+  return JSON.parse(cleaned.slice(start, end + 1));
+}
+
 router.get('/:userId', async (req, res) => {
   try {
     const result = await pool.query(
@@ -17,7 +29,6 @@ router.get('/:userId', async (req, res) => {
   }
 });
 
-// Manuel veya AI deneme sonucunu kaydet (Net = Doğru - Yanlış / 4)
 router.post('/record', async (req, res) => {
   const { userId, title, examType, source = 'manual', durationMinutes = 0, subjects = [] } = req.body;
   try {
@@ -51,7 +62,6 @@ router.post('/record', async (req, res) => {
   }
 });
 
-// Deneme kaydı sil
 router.delete('/:id', async (req, res) => {
   try {
     await pool.query('DELETE FROM mock_exams WHERE id = $1', [req.params.id]);
@@ -61,38 +71,24 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
-// AI ile sınava/alana uygun süreli deneme sorusu üret (örn: YKS Eşit Ağırlık -> TYT & AYT karma)
 router.post('/generate-ai', async (req, res) => {
   const { exam = 'KPSS', track = '', questionCount = 12 } = req.body;
   const count = Math.min(30, Math.max(4, Number(questionCount) || 12));
   const examLabel = track ? `${exam} (${track})` : exam;
 
   try {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) return res.status(400).json({ error: 'GEMINI_API_KEY tanımlı değil.' });
-
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash',
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.4,
-        maxOutputTokens: 8192
-      }
-    });
-
     const prompt = `
 Türkiye'deki "${examLabel}" sınavına uygun, gerçek sınav zorluğunda ${count} adet çoktan seçmeli deneme sorusu üret.
 - Eğer YKS Eşit Ağırlık ise soruların yarısı TYT (Türkçe, Matematik, Sosyal), yarısı AYT (Edebiyat, Tarih-1, Matematik, Coğrafya-1) konularından olsun.
 - Eğer YKS Sayısal ise TYT ve AYT (Matematik, Fizik, Kimya, Biyoloji) dengeli dağılsın.
 - Eğer KPSS ise Genel Yetenek ve Genel Kültür dengeli dağılsın.
 - Hiçbir yerde emoji kullanma.
-- Sadece geçerli bir JSON dizisi döndür:
+- Sadece geçerli bir JSON dizisi döndür, başına veya sonuna açıklama yazma:
 [{"section":"TYT","subject":"Türkçe","topic":"Paragraf","text":"Soru metni...","options":["A) ...","B) ...","C) ...","D) ...","E) ..."],"correctIndex":1,"explanation":"Kısa çözüm açıklaması"}]
 `;
 
-    const result = await model.generateContent(prompt);
-    const questions = JSON.parse(result.response.text());
+    const rawText = await generateUnifiedText({ prompt, jsonMode: true });
+    const questions = parseJsonArray(rawText);
     if (!Array.isArray(questions) || questions.length === 0) {
       throw new Error('Geçersiz soru listesi döndü.');
     }
