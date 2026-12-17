@@ -91,6 +91,7 @@ router.post('/generate-ai', async (req, res) => {
         const prompt = `Türkiye "${examLabel}" sınavı için SADECE "${cleanSubject}" dersinden ${n} adet özgün çoktan seçmeli soru üret.
 - Diğer derslerden soru ekleme, hepsi "${cleanSubject}" olsun.
 - Emoji kullanma, metin içinde çift tırnak yerine tek tırnak kullan.
+- 'Altı çizili sözcük/cümle' veya 'numaralanmış' gibi ifadeler kullanırsan ilgili kısmı mutlaka <u>...</u> etiketiyle işaretle; işaretlemiyorsan bu ifadeleri kullanma.
 - Token tasarrufu için çözüm açıklaması (explanation) YAZMA.
 - Sadece geçerli JSON dizisi döndür:
 [{"subject":"${cleanSubject}","topic":"Alt konu","text":"Soru metni","options":["A) ...","B) ...","C) ...","D) ...","E) ..."],"correctIndex":0}]`;
