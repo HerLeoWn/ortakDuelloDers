@@ -1,9 +1,3 @@
-/**
- * DOSYA: server/src/db.js
- * AMAÇ: PostgreSQL üzerinde kullanıcılar, arkadaşlıklar, düello geçmişi
- *       ve ders bazlı gruplandırılmış "Notlarım" (study_notes) tablolarını oluşturur.
- */
-
 import pg from 'pg';
 import dotenv from 'dotenv';
 
@@ -44,9 +38,12 @@ export async function initDatabase() {
         id SERIAL PRIMARY KEY,
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         friend_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        status VARCHAR(20) DEFAULT 'accepted',
         created_at TIMESTAMP DEFAULT NOW(),
         UNIQUE(user_id, friend_id)
       );
+
+      ALTER TABLE friendships ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'accepted';
 
       CREATE TABLE IF NOT EXISTS duel_history (
         id SERIAL PRIMARY KEY,
@@ -71,7 +68,7 @@ export async function initDatabase() {
         created_at TIMESTAMP DEFAULT NOW()
       );
     `);
-    console.log('Railway PostgreSQL tüm tablolar (study_notes dahil) hazır.');
+    console.log('Railway PostgreSQL tabloları hazır.');
   } finally {
     client.release();
   }
