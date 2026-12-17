@@ -8,13 +8,31 @@ function parseJsonArray(rawText) {
   const cleaned = String(rawText || '')
     .replace(/```json\s*/gi, '')
     .replace(/```\s*/g, '')
+    .replace(/[\u0000-\u0019]+/g, ' ')
     .trim();
+
   const start = cleaned.indexOf('[');
   const end = cleaned.lastIndexOf(']');
-  if (start === -1 || end === -1 || end <= start) {
-    throw new Error('Geçerli JSON dizisi bulunamadı.');
+  const slice = start !== -1 && end > start ? cleaned.slice(start, end + 1) : cleaned;
+
+  try {
+    return JSON.parse(slice);
+  } catch {
+    const fixed = slice.replace(/,\s*([}\]])/g, '$1');
+    try {
+      return JSON.parse(fixed);
+    } catch {
+      const items = [];
+      const matches = slice.match(/\{[^{}]*\}/g) || [];
+      for (const m of matches) {
+        try {
+          items.push(JSON.parse(m.replace(/,\s*}/g, '}')));
+        } catch {}
+      }
+      if (items.length > 0) return items;
+      throw new Error('AI yaniti gecerli JSON olarak okunamadi. Tekrar dene.');
+    }
   }
-  return JSON.parse(cleaned.slice(start, end + 1));
 }
 
 router.get('/:userId', async (req, res) => {
@@ -82,7 +100,7 @@ Türkiye'deki "${examLabel}" sınavına uygun, gerçek sınav zorluğunda ${coun
 - Eğer YKS Eşit Ağırlık ise soruların yarısı TYT (Türkçe, Matematik, Sosyal), yarısı AYT (Edebiyat, Tarih-1, Matematik, Coğrafya-1) konularından olsun.
 - Eğer YKS Sayısal ise TYT ve AYT (Matematik, Fizik, Kimya, Biyoloji) dengeli dağılsın.
 - Eğer KPSS ise Genel Yetenek ve Genel Kültür dengeli dağılsın.
-- Hiçbir yerde emoji kullanma.
+- Hiçbir yerde emoji kullanma. JSON stringlerinin içinde asla çift tırnak (") kullanma, vurgu için tek tırnak (') kullan.
 - Sadece geçerli bir JSON dizisi döndür, başına veya sonuna açıklama yazma:
 [{"section":"TYT","subject":"Türkçe","topic":"Paragraf","text":"Soru metni...","options":["A) ...","B) ...","C) ...","D) ...","E) ..."],"correctIndex":1,"explanation":"Kısa çözüm açıklaması"}]
 `;
