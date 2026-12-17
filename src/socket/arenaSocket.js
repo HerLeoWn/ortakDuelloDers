@@ -16,8 +16,7 @@ export function setupArenaSocket(io) {
           room.players[uid].isDisconnected = false;
           socket.emit('rejoin_active_room', room);
           socket.to(roomId).emit('partner_connection_status', {
-            status: 'reconnected',
-            userName: room.players[uid].name
+            status: 'reconnected', userName: room.players[uid].name
           });
           break;
         }
@@ -28,8 +27,7 @@ export function setupArenaSocket(io) {
       const targetSocketId = onlineUsers.get(String(toUserId));
       const roomId = `room_${[fromUser.id, toUserId].sort().join('_')}`;
       activeRooms.set(roomId, {
-        roomId,
-        stage: 'waiting_partner',
+        roomId, stage: 'waiting_partner',
         players: {
           [fromUser.id]: {
             id: fromUser.id, name: fromUser.name, topic: myTopic,
@@ -79,8 +77,7 @@ export function setupArenaSocket(io) {
       const winner = players.find((p) => p.coinSide === landed) || players[0];
       const loser = players.find((p) => p.id !== winner.id) || players[1];
       room.topicQueue = [winner.topic, loser.topic];
-      room.activeRound = 0;
-      room.stage = 'upload';
+      room.activeRound = 0; room.stage = 'upload';
       io.to(roomId).emit('coin_toss_result', {
         coinLanded: landed, winnerName: winner.name,
         firstTopic: winner.topic, secondTopic: loser.topic
@@ -158,11 +155,21 @@ export function setupArenaSocket(io) {
       }
     });
 
-    socket.on('leave_room', ({ roomId, userName }) => {
+    // Biri ayrıldığında hem odaya hem de karşı tarafın socket ID'sine kesin çıkış gönder
+    socket.on('leave_room', ({ roomId, userId, userName }) => {
       const room = activeRooms.get(roomId);
+      const leaverName = userName || socket.userName || 'Arkadaşın';
       if (room) {
-        socket.to(roomId).emit('partner_left_room', { userName: userName || socket.userName || 'Arkadaşın' });
+        Object.values(room.players).forEach((p) => {
+          if (String(p.id) !== String(userId || socket.userId)) {
+            const targetSid = onlineUsers.get(String(p.id));
+            if (targetSid) io.to(targetSid).emit('partner_left_room', { userName: leaverName });
+          }
+        });
+        socket.to(roomId).emit('partner_left_room', { userName: leaverName });
         activeRooms.delete(roomId);
+      } else {
+        socket.to(roomId).emit('partner_left_room', { userName: leaverName });
       }
       socket.leave(roomId);
     });
