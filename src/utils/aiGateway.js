@@ -105,6 +105,7 @@ export async function generateUnifiedText({ prompt, jsonMode = false, modelName 
   }
 
   let lastError = null;
+  const errors = [];
   for (const p of providers) {
     try {
       const text = await p.run();
@@ -112,9 +113,11 @@ export async function generateUnifiedText({ prompt, jsonMode = false, modelName 
       return text;
     } catch (err) {
       lastError = err;
-      console.warn(`AI sağlayıcı atlandı (${p.name}):`, String(err?.message || err).slice(0, 120));
+      const shortErr = String(err?.message || err).slice(0, 140);
+      errors.push(`${p.name}: ${shortErr}`);
+      console.warn(`AI sağlayıcı atlandı (${p.name}):`, shortErr);
     }
   }
 
-  throw lastError || new Error('Tüm AI sağlayıcıları başarısız oldu.');
+  throw new Error(errors.join(' | ') || lastError?.message || 'Tüm AI sağlayıcıları başarısız oldu.');
 }

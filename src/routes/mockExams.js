@@ -101,7 +101,7 @@ Türkiye'deki "${examLabel}" sınavına uygun, gerçek sınav zorluğunda ${coun
     });
   } catch (err) {
     console.error('AI Deneme Hatası:', err?.message || err);
-    res.status(500).json({ error: 'AI deneme üretilemedi. Tekrar dene.' });
+    res.status(500).json({ error: err?.message || 'AI deneme üretilemedi. Tekrar dene.' });
   }
 });
 
