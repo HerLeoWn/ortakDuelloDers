@@ -3,7 +3,12 @@ import nodemailer from 'nodemailer';
 function createSmtpTransport() {
   if (!process.env.SMTP_USER || !process.env.SMTP_PASS) return null;
   return nodemailer.createTransport({
-    service: 'gmail',
+    host: 'smtp.gmail.com',
+    port: 465,
+    secure: true,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
     auth: {
       user: process.env.SMTP_USER,
       pass: process.env.SMTP_PASS
@@ -117,6 +122,32 @@ function buildEmailLayout({ badge, badgeColor, title, greeting, bodyText, code, 
 
 export async function sendMail({ to, subject, html, text }) {
   const from = process.env.MAIL_FROM || process.env.SMTP_USER || 'Lumen <onboarding@resend.dev>';
+
+  // 0) Öncelik: Brevo HTTP API (Domain olmadan herkese gönderir, port engeli yok)
+  if (process.env.BREVO_API_KEY) {
+    const senderEmail = process.env.MAIL_FROM_EMAIL || process.env.SMTP_USER;
+    const senderName = process.env.MAIL_FROM_NAME || 'Lumen';
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': process.env.BREVO_API_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify({
+        sender: { name: senderName, email: senderEmail },
+        to: [{ email: to }],
+        subject,
+        htmlContent: html,
+        textContent: text
+      })
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      throw new Error(`Brevo hata (${res.status}): ${errBody}`);
+    }
+    return { provider: 'brevo' };
+  }
 
   if (process.env.RESEND_API_KEY) {
     const res = await fetch('https://api.resend.com/emails', {
