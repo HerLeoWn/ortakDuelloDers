@@ -207,6 +207,33 @@ router.post('/forgot-password', async (req, res) => {
   }
 });
 
+
+// ŞİFRE SIFIRLAMA KODUNU DOĞRULA (Yeni şifre ekranından önce çalışır)
+router.post('/verify-reset-code', async (req, res) => {
+  const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+  const cleanCode = String(req.body?.code || '').trim();
+
+  try {
+    await ensureAuthColumns();
+
+    const result = await pool.query('SELECT id, reset_code, reset_expires_at FROM users WHERE email = $1', [cleanEmail]);
+    const user = result.rows[0];
+    if (!user) return res.status(400).json({ error: 'Kullanıcı bulunamadı.' });
+
+    if (!user.reset_code || user.reset_code !== cleanCode) {
+      return res.status(400).json({ error: 'Doğrulama kodu hatalı.' });
+    }
+    if (!user.reset_expires_at || new Date(user.reset_expires_at) < new Date()) {
+      return res.status(400).json({ error: 'Kodun süresi dolmuş. Lütfen yeni kod iste.' });
+    }
+
+    res.json({ success: true, message: 'Kod doğrulandı. Şimdi yeni şifreni belirleyebilirsin.' });
+  } catch (err) {
+    console.error('Verify reset code error:', err?.message || err);
+    res.status(500).json({ error: 'Kod doğrulanamadı.' });
+  }
+});
+
 // ŞİFRE SIFIRLAMAYI TAMAMLA
 router.post('/reset-password', async (req, res) => {
   const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
