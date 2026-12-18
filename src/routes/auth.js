@@ -43,27 +43,41 @@ router.post('/register', async (req, res) => {
     return res.status(400).json({ error: 'Tüm alanları doldurmalısın.' });
   }
 
+  let createdNewId = null;
   try {
     await ensureAuthColumns();
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const code = generate6DigitCode();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
     const existing = await pool.query(
       'SELECT id, email_verified FROM users WHERE email = $1',
       [cleanEmail]
     );
+
     if (existing.rows.length > 0) {
-      return res.status(400).json({ error: 'Bu e-posta adresi zaten kayıtlı.' });
+      const existingUser = existing.rows[0];
+      if (existingUser.email_verified !== false) {
+        return res.status(400).json({ error: 'Bu e-posta adresi zaten kayıtlı.' });
+      }
+      // Daha önce kayıt olup doğrulayamamışsa bilgilerini ve kodunu güncelle
+      await pool.query(
+        `UPDATE users
+         SET name = $1, password_hash = $2, verification_code = $3, verification_expires_at = $4
+         WHERE id = $5`,
+        [cleanName, passwordHash, code, expiresAt, existingUser.id]
+      );
+    } else {
+      const inviteCode = generateInviteCode(cleanName);
+      const inserted = await pool.query(
+        `INSERT INTO users (name, email, password_hash, invite_code, email_verified, verification_code, verification_expires_at)
+         VALUES ($1, $2, $3, $4, FALSE, $5, $6)
+         RETURNING id`,
+        [cleanName, cleanEmail, passwordHash, inviteCode, code, expiresAt]
+      );
+      createdNewId = inserted.rows[0].id;
     }
-
-    const passwordHash = await bcrypt.hash(password, 10);
-    const inviteCode = generateInviteCode(cleanName);
-    const code = generate6DigitCode();
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
-
-    await pool.query(
-      `INSERT INTO users (name, email, password_hash, invite_code, email_verified, verification_code, verification_expires_at)
-       VALUES ($1, $2, $3, $4, FALSE, $5, $6)`,
-      [cleanName, cleanEmail, passwordHash, inviteCode, code, expiresAt]
-    );
 
     await sendVerificationCodeEmail(cleanEmail, cleanName, code);
 
@@ -73,8 +87,13 @@ router.post('/register', async (req, res) => {
       message: 'Doğrulama kodu e-posta adresine gönderildi.'
     });
   } catch (err) {
-    console.error('Register error:', err?.message || err);
-    res.status(500).json({ error: 'Kayıt sırasında hata oluştu.' });
+    // Mail gönderilemezse yeni açılan yarım kaydı temizle
+    if (createdNewId) {
+      await pool.query('DELETE FROM users WHERE id = $1', [createdNewId]).catch(() => {});
+    }
+    const detail = err?.message || 'Bilinmeyen hata';
+    console.error('Register error:', detail);
+    res.status(500).json({ error: `Doğrulama maili gönderilemedi: ${detail}` });
   }
 });
 
