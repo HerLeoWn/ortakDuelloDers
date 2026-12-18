@@ -1,66 +1,246 @@
-/**
- * DOSYA: server/src/routes/auth.js
- * AMAÇ: Kullanıcı kayıt, giriş, profil güncelleme ve roadmap ilerlemesini PostgreSQL'e kaydeder.
- */
-
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { pool } from '../db.js';
+import {
+  sendVerificationCodeEmail,
+  sendPasswordResetEmail
+} from '../utils/mailer.js';
 
 const router = express.Router();
 
-// Benzersiz davet kodu üretici (Örn: MESU-4821)
+let authColumnsReady = false;
+async function ensureAuthColumns() {
+  if (authColumnsReady) return;
+  await pool.query(`
+    ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS verification_code TEXT,
+      ADD COLUMN IF NOT EXISTS verification_expires_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS reset_code TEXT,
+      ADD COLUMN IF NOT EXISTS reset_expires_at TIMESTAMPTZ
+  `);
+  authColumnsReady = true;
+}
+
 function generateInviteCode(name) {
   const prefix = name.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 4).padEnd(4, 'X');
   const randomNum = Math.floor(1000 + Math.random() * 9000);
   return `${prefix}-${randomNum}`;
 }
 
-// KAYIT OL
+function generate6DigitCode() {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+// KAYIT OL (Doğrulama kodu gönderir, henüz token vermez)
 router.post('/register', async (req, res) => {
   const { name, email, password } = req.body;
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  const cleanName = String(name || '').trim();
+
+  if (!cleanName || !cleanEmail || !password) {
+    return res.status(400).json({ error: 'Tüm alanları doldurmalısın.' });
+  }
+
   try {
-    const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase()]);
+    await ensureAuthColumns();
+
+    const existing = await pool.query(
+      'SELECT id, email_verified FROM users WHERE email = $1',
+      [cleanEmail]
+    );
     if (existing.rows.length > 0) {
       return res.status(400).json({ error: 'Bu e-posta adresi zaten kayıtlı.' });
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
-    const inviteCode = generateInviteCode(name);
+    const inviteCode = generateInviteCode(cleanName);
+    const code = generate6DigitCode();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    const result = await pool.query(
-      `INSERT INTO users (name, email, password_hash, invite_code)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, name, email, invite_code, exam, track, avatar_url, funny_title, motto, roadmap`,
-      [name.trim(), email.toLowerCase().trim(), passwordHash, inviteCode]
+    await pool.query(
+      `INSERT INTO users (name, email, password_hash, invite_code, email_verified, verification_code, verification_expires_at)
+       VALUES ($1, $2, $3, $4, FALSE, $5, $6)`,
+      [cleanName, cleanEmail, passwordHash, inviteCode, code, expiresAt]
     );
 
-    const user = result.rows[0];
-    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: '30d' });
-    res.json({ token, user });
+    await sendVerificationCodeEmail(cleanEmail, cleanName, code);
+
+    res.json({
+      requiresVerification: true,
+      email: cleanEmail,
+      message: 'Doğrulama kodu e-posta adresine gönderildi.'
+    });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Kayıt sırasında sunucu hatası oluştu.' });
+    console.error('Register error:', err?.message || err);
+    res.status(500).json({ error: 'Kayıt sırasında hata oluştu.' });
+  }
+});
+
+// E-POSTA DOĞRULA
+router.post('/verify-email', async (req, res) => {
+  const { email, code } = req.body;
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  const cleanCode = String(code || '').trim();
+
+  try {
+    await ensureAuthColumns();
+
+    const result = await pool.query('SELECT * FROM users WHERE email = $1', [cleanEmail]);
+    const user = result.rows[0];
+    if (!user) return res.status(400).json({ error: 'Kullanıcı bulunamadı.' });
+    if (user.email_verified) {
+      delete user.password_hash;
+      const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: '30d' });
+      return res.json({ token, user });
+    }
+
+    if (!user.verification_code || user.verification_code !== cleanCode) {
+      return res.status(400).json({ error: 'Doğrulama kodu hatalı.' });
+    }
+    if (!user.verification_expires_at || new Date(user.verification_expires_at) < new Date()) {
+      return res.status(400).json({ error: 'Doğrulama kodunun süresi dolmuş. Yeni kod iste.' });
+    }
+
+    const updated = await pool.query(
+      `UPDATE users
+       SET email_verified = TRUE, verification_code = NULL, verification_expires_at = NULL
+       WHERE id = $1
+       RETURNING id, name, email, invite_code, exam, track, avatar_url, funny_title, motto, roadmap`,
+      [user.id]
+    );
+
+    const verifiedUser = updated.rows[0];
+    const token = jwt.sign({ userId: verifiedUser.id }, process.env.JWT_SECRET, { expiresIn: '30d' });
+    res.json({ token, user: verifiedUser });
+  } catch (err) {
+    console.error('Verify error:', err?.message || err);
+    res.status(500).json({ error: 'Doğrulama sırasında hata oluştu.' });
+  }
+});
+
+// DOĞRULAMA KODUNU YENİDEN GÖNDER
+router.post('/resend-verification', async (req, res) => {
+  const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+  try {
+    await ensureAuthColumns();
+
+    const result = await pool.query(
+      'SELECT id, name, email_verified FROM users WHERE email = $1',
+      [cleanEmail]
+    );
+    const user = result.rows[0];
+    if (!user) return res.status(400).json({ error: 'Kullanıcı bulunamadı.' });
+    if (user.email_verified) return res.status(400).json({ error: 'Bu e-posta zaten doğrulanmış.' });
+
+    const code = generate6DigitCode();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+    await pool.query(
+      'UPDATE users SET verification_code = $1, verification_expires_at = $2 WHERE id = $3',
+      [code, expiresAt, user.id]
+    );
+
+    await sendVerificationCodeEmail(cleanEmail, user.name, code);
+    res.json({ success: true, message: 'Yeni doğrulama kodu gönderildi.' });
+  } catch (err) {
+    console.error('Resend error:', err?.message || err);
+    res.status(500).json({ error: 'Kod gönderilemedi.' });
   }
 });
 
 // GİRİŞ YAP
 router.post('/login', async (req, res) => {
   const { email, password } = req.body;
+  const cleanEmail = String(email || '').toLowerCase().trim();
   try {
-    const result = await pool.query('SELECT * FROM users WHERE email = $1', [email.toLowerCase().trim()]);
+    await ensureAuthColumns();
+
+    const result = await pool.query('SELECT * FROM users WHERE email = $1', [cleanEmail]);
     const user = result.rows[0];
     if (!user) return res.status(400).json({ error: 'Kullanıcı bulunamadı.' });
 
     const isMatch = await bcrypt.compare(password, user.password_hash);
     if (!isMatch) return res.status(400).json({ error: 'Hatalı şifre.' });
 
+    if (user.email_verified === false) {
+      return res.status(403).json({
+        error: 'Giriş yapmadan önce e-posta adresini doğrulamalısın.',
+        requiresVerification: true,
+        email: cleanEmail
+      });
+    }
+
     delete user.password_hash;
     const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: '30d' });
     res.json({ token, user });
   } catch (err) {
+    console.error('Login error:', err?.message || err);
     res.status(500).json({ error: 'Giriş sırasında hata oluştu.' });
+  }
+});
+
+// ŞİFRE SIFIRLAMA KODU GÖNDER
+router.post('/forgot-password', async (req, res) => {
+  const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+  try {
+    await ensureAuthColumns();
+
+    const result = await pool.query('SELECT id FROM users WHERE email = $1', [cleanEmail]);
+    const user = result.rows[0];
+    if (!user) {
+      return res.status(400).json({ error: 'Bu e-posta adresine kayıtlı hesap bulunamadı.' });
+    }
+
+    const code = generate6DigitCode();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+    await pool.query(
+      'UPDATE users SET reset_code = $1, reset_expires_at = $2 WHERE id = $3',
+      [code, expiresAt, user.id]
+    );
+
+    await sendPasswordResetEmail(cleanEmail, code);
+    res.json({ success: true, message: 'Şifre sıfırlama kodu e-posta adresine gönderildi.' });
+  } catch (err) {
+    console.error('Forgot password error:', err?.message || err);
+    res.status(500).json({ error: 'E-posta gönderilemedi. Mail ayarlarını kontrol et.' });
+  }
+});
+
+// ŞİFRE SIFIRLAMAYI TAMAMLA
+router.post('/reset-password', async (req, res) => {
+  const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+  const cleanCode = String(req.body?.code || '').trim();
+  const newPassword = String(req.body?.newPassword || '');
+
+  if (newPassword.length < 6) {
+    return res.status(400).json({ error: 'Yeni şifre en az 6 karakter olmalı.' });
+  }
+
+  try {
+    await ensureAuthColumns();
+
+    const result = await pool.query('SELECT * FROM users WHERE email = $1', [cleanEmail]);
+    const user = result.rows[0];
+    if (!user) return res.status(400).json({ error: 'Kullanıcı bulunamadı.' });
+
+    if (!user.reset_code || user.reset_code !== cleanCode) {
+      return res.status(400).json({ error: 'Sıfırlama kodu hatalı.' });
+    }
+    if (!user.reset_expires_at || new Date(user.reset_expires_at) < new Date()) {
+      return res.status(400).json({ error: 'Sıfırlama kodunun süresi dolmuş.' });
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await pool.query(
+      'UPDATE users SET password_hash = $1, reset_code = NULL, reset_expires_at = NULL WHERE id = $2',
+      [passwordHash, user.id]
+    );
+
+    res.json({ success: true, message: 'Şifren güncellendi. Yeni şifrenle giriş yapabilirsin.' });
+  } catch (err) {
+    console.error('Reset password error:', err?.message || err);
+    res.status(500).json({ error: 'Şifre sıfırlanamadı.' });
   }
 });
 
