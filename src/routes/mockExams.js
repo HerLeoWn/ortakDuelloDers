@@ -4,6 +4,24 @@ import { generateUnifiedText } from '../utils/aiGateway.js';
 
 const router = express.Router();
 
+let poolTableReady = false;
+async function ensureQuestionPoolTable() {
+  if (poolTableReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ai_question_pool (
+      id SERIAL PRIMARY KEY,
+      exam_type TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      topic TEXT DEFAULT '',
+      question_text TEXT NOT NULL,
+      options JSONB NOT NULL,
+      correct_index INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+  poolTableReady = true;
+}
+
 function parseJsonArray(rawText) {
   const cleaned = String(rawText || '')
     .replace(/```json\s*/gi, '')
@@ -72,44 +90,86 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
-// Token tasarrufu: sadece soru + şıklar + correctIndex üretir (explanation istenmez)
 router.post('/generate-ai', async (req, res) => {
-  const { exam = 'KPSS', track = '', subject = 'Türkçe', questionCount = 10 } = req.body;
+  const { exam = 'KPSS', track = '', subject = 'Türkçe', questionCount = 10, forceFresh = false } = req.body;
   const totalCount = Math.min(40, Math.max(4, Number(questionCount) || 10));
   const examLabel = track ? `${exam} (${track})` : exam;
   const cleanSubject = String(subject || 'Türkçe').trim();
 
   try {
-    const batchSize = totalCount > 20 ? 20 : totalCount;
-    const batches = [];
-    for (let rem = totalCount; rem > 0; rem -= batchSize) {
-      batches.push(Math.min(batchSize, rem));
+    await ensureQuestionPoolTable();
+
+    let cached = [];
+    if (!forceFresh) {
+      const qRes = await pool.query(
+        `SELECT id, subject, topic, question_text AS text, options, correct_index AS "correctIndex"
+         FROM ai_question_pool
+         WHERE LOWER(exam_type) = LOWER($1) AND LOWER(subject) = LOWER($2)
+         ORDER BY RANDOM()
+         LIMIT $3`,
+        [examLabel, cleanSubject, totalCount]
+      );
+      cached = qRes.rows || [];
     }
 
-    const results = await Promise.all(
-      batches.map(async (n) => {
-        const prompt = `Türkiye "${examLabel}" sınavı için SADECE "${cleanSubject}" dersinden ${n} adet özgün çoktan seçmeli soru üret.
+    const needCount = Math.max(0, totalCount - cached.length);
+    let generated = [];
+
+    if (needCount > 0) {
+      const batchSize = needCount > 20 ? 20 : needCount;
+      const batches = [];
+      for (let rem = needCount; rem > 0; rem -= batchSize) {
+        batches.push(Math.min(batchSize, rem));
+      }
+
+      const results = await Promise.all(
+        batches.map(async (n) => {
+          const prompt = `Türkiye "${examLabel}" sınavı için SADECE "${cleanSubject}" dersinden ${n} adet özgün çoktan seçmeli soru üret.
 - Diğer derslerden soru ekleme, hepsi "${cleanSubject}" olsun.
 - Emoji kullanma, metin içinde çift tırnak yerine tek tırnak kullan.
 - 'Altı çizili sözcük/cümle' veya 'numaralanmış' gibi ifadeler kullanırsan ilgili kısmı mutlaka <u>...</u> etiketiyle işaretle; işaretlemiyorsan bu ifadeleri kullanma.
 - Token tasarrufu için çözüm açıklaması (explanation) YAZMA.
 - Sadece geçerli JSON dizisi döndür:
 [{"subject":"${cleanSubject}","topic":"Alt konu","text":"Soru metni","options":["A) ...","B) ...","C) ...","D) ...","E) ..."],"correctIndex":0}]`;
-        const rawText = await generateUnifiedText({ prompt, jsonMode: true });
-        return parseJsonArray(rawText);
-      })
-    );
-    const allQuestions = results.flat().filter(Boolean);
+          const rawText = await generateUnifiedText({ prompt, jsonMode: true });
+          return parseJsonArray(rawText);
+        })
+      );
 
-    if (allQuestions.length === 0) throw new Error('Soru üretilemedi.');
-    const trimmed = allQuestions.slice(0, totalCount);
+      generated = results
+        .flat()
+        .filter((q) => q && q.text && Array.isArray(q.options) && q.options.length >= 4);
+
+      // Yeni üretilen soruları havuza kaydet (bir sonraki istekte 0 token)
+      for (const q of generated) {
+        await pool.query(
+          `INSERT INTO ai_question_pool (exam_type, subject, topic, question_text, options, correct_index)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [
+            examLabel,
+            cleanSubject,
+            String(q.topic || ''),
+            String(q.text),
+            JSON.stringify(q.options),
+            Number(q.correctIndex) || 0
+          ]
+        ).catch(() => {});
+      }
+    }
+
+    const combined = [...cached, ...generated].slice(0, totalCount);
+    if (combined.length === 0) throw new Error('Soru üretilemedi.');
+
+    const source = cached.length >= totalCount ? 'cache' : cached.length > 0 ? 'mixed' : 'ai';
 
     res.json({
-      title: `${examLabel} - ${cleanSubject} Denemesi (${trimmed.length} Soru)`,
+      title: `${examLabel} - ${cleanSubject} Denemesi (${combined.length} Soru)`,
       examType: examLabel,
       subject: cleanSubject,
-      durationMinutes: Math.max(10, Math.round(trimmed.length * 1.25)),
-      questions: trimmed
+      source,
+      cachedCount: cached.length,
+      durationMinutes: Math.max(10, Math.round(combined.length * 1.25)),
+      questions: combined
     });
   } catch (err) {
     console.error('AI Deneme Hatası:', err?.message || err);
@@ -117,7 +177,6 @@ router.post('/generate-ai', async (req, res) => {
   }
 });
 
-// Sadece yanlış/boş yapılan tek soru için kısa AI çözümü (minimum token)
 router.post('/explain-wrong', async (req, res) => {
   const { text, options = [], correctIndex = 0, userChoiceIndex } = req.body;
   try {
