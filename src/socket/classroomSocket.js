@@ -269,6 +269,17 @@ export function setupClassroomSocket(io) {
     socket.on('classroom:set_phase', ({ roomId, phase, activePresenterIdx } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !phase) return;
+      if (phase === 'live' && session.phase === 'prep') {
+        const accepted = session.participants.filter((p) => p.status === 'accepted');
+        const allReady = accepted.length > 0 && accepted.every((p) => !!p.ready);
+        if (!allReady) {
+          socket.emit('classroom:not_all_ready', {
+            readyCount: accepted.filter((p) => !!p.ready).length,
+            totalCount: accepted.length,
+          });
+          return;
+        }
+      }
       session.phase = phase;
       if (typeof activePresenterIdx === 'number') session.activePresenterIdx = activePresenterIdx;
       session.phaseStartedAt = Date.now();
