@@ -11,6 +11,8 @@ function createSession({ roomId, hostId, hostName, title, scheduledTime, studyMi
       topic: null,
       ready: false,
       questions: [],
+      correctCount: 0,
+      wrongCount: 0,
     },
     ...invitedUsers.map((u) => ({
       id: String(u.id),
@@ -21,6 +23,8 @@ function createSession({ roomId, hostId, hostName, title, scheduledTime, studyMi
       topic: null,
       ready: false,
       questions: [],
+      correctCount: 0,
+      wrongCount: 0,
     })),
   ];
 
@@ -32,12 +36,20 @@ function createSession({ roomId, hostId, hostName, title, scheduledTime, studyMi
     scheduledTime: scheduledTime || '21:00',
     studyMinutes: Number(studyMinutes) || 25,
     presentMinutes: Number(presentMinutes) || 10,
-    phase: 'lobby',
+    phase: 'lobby', // lobby | lottery | prep | live | qna | extra_review | quiz | results
     winningSubject: initialSubject || 'Türkçe',
     participants,
     activePresenterIdx: 0,
     ghostDoubts: [],
     groupedDoubts: [],
+    quizState: {
+      topic: '',
+      presenterName: '',
+      questions: [],
+      currentIdx: 0,
+      answers: {}, // { userId: optionIndex }
+      nextConfirmedIds: [],
+    },
     phaseStartedAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -108,6 +120,12 @@ export function setupClassroomSocket(io) {
       broadcast(io, roomId);
     });
 
+    socket.on('classroom:cancel_group', ({ roomId } = {}) => {
+      if (!roomId) return;
+      sessions.delete(roomId);
+      io.to(`classroom:${roomId}`).emit('classroom:group_cancelled', { roomId });
+    });
+
     socket.on('classroom:invite_respond', ({ roomId, userId, userName, accepted } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !userId) return;
@@ -127,6 +145,8 @@ export function setupClassroomSocket(io) {
           topic: null,
           ready: false,
           questions: [],
+          correctCount: 0,
+          wrongCount: 0,
         });
       }
 
@@ -179,6 +199,8 @@ export function setupClassroomSocket(io) {
         if (p.status === 'accepted') {
           p.topic = shuffled[i % shuffled.length];
           p.ready = false;
+          p.correctCount = 0;
+          p.wrongCount = 0;
           i += 1;
         }
       });
@@ -212,15 +234,9 @@ export function setupClassroomSocket(io) {
       broadcast(io, roomId);
     });
 
-    // Akıllı tahta gelişmiş senkron (çizim, silgi, şekil, metin, arka plan, undo, temizle)
     socket.on('classroom:canvas_action', ({ roomId, action } = {}) => {
       if (!roomId || !action) return;
       socket.to(`classroom:${roomId}`).emit('classroom:canvas_action', action);
-    });
-
-    socket.on('classroom:canvas_draw', ({ roomId, stroke } = {}) => {
-      if (!roomId || !stroke) return;
-      socket.to(`classroom:${roomId}`).emit('classroom:canvas_draw', stroke);
     });
 
     socket.on('classroom:canvas_clear', ({ roomId } = {}) => {
@@ -228,7 +244,6 @@ export function setupClassroomSocket(io) {
       io.to(`classroom:${roomId}`).emit('classroom:canvas_clear');
     });
 
-    // Hayalet notu sunucuda sakla (anlatıcıya gösterme!)
     socket.on('classroom:ghost_doubt', ({ roomId, userId, userName, topic, text } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !text) return;
@@ -244,7 +259,6 @@ export function setupClassroomSocket(io) {
       socket.emit('classroom:ghost_saved', { ok: true });
     });
 
-    // Dersi bitirmeden önce anlatıcının sunucudaki gerçek hayalet notları çekmesi için
     socket.on('classroom:get_doubts', ({ roomId } = {}, ack) => {
       const session = sessions.get(roomId);
       if (typeof ack === 'function') {
@@ -281,6 +295,93 @@ export function setupClassroomSocket(io) {
         target.notUnderstoodIds = !understood
           ? Array.from(new Set([...(target.notUnderstoodIds || []), uid]))
           : (target.notUnderstoodIds || []).filter((id) => id !== uid);
+      }
+      broadcast(io, roomId);
+    });
+
+    // Sorular cevaplandı -> aktif anlatıcının mini testini başlat
+    socket.on('classroom:start_mini_quiz', ({ roomId } = {}) => {
+      const session = sessions.get(roomId);
+      if (!session) return;
+      const accepted = session.participants.filter((p) => p.status === 'accepted');
+      const presenter = accepted[session.activePresenterIdx || 0];
+      const questions = (presenter?.questions || []).map((q) => ({
+        ...q,
+        author: presenter?.name || '',
+        topic: presenter?.topic || session.winningSubject,
+      }));
+
+      if (questions.length === 0) {
+        // Soru yoksa sonraki anlatıcıya ya da sonuçlara geç
+        if ((session.activePresenterIdx || 0) < accepted.length - 1) {
+          session.activePresenterIdx = (session.activePresenterIdx || 0) + 1;
+          session.ghostDoubts = [];
+          session.groupedDoubts = [];
+          session.phase = 'live';
+        } else {
+          session.phase = 'results';
+        }
+        broadcast(io, roomId);
+        return;
+      }
+
+      session.quizState = {
+        topic: presenter?.topic || session.winningSubject,
+        presenterName: presenter?.name || '',
+        questions,
+        currentIdx: 0,
+        answers: {},
+        nextConfirmedIds: [],
+      };
+      session.phase = 'quiz';
+      session.phaseStartedAt = Date.now();
+      broadcast(io, roomId);
+    });
+
+    // Senkronize cevap gönderme
+    socket.on('classroom:quiz_answer', ({ roomId, userId, optionIdx } = {}) => {
+      const session = sessions.get(roomId);
+      if (!session || session.phase !== 'quiz' || !userId) return;
+      const uid = String(userId);
+      const q = session.quizState.questions[session.quizState.currentIdx];
+      if (!q || session.quizState.answers[uid] !== undefined) return;
+
+      session.quizState.answers[uid] = optionIdx;
+      const p = session.participants.find((x) => x.id === uid);
+      if (p) {
+        if (optionIdx === q.correctIndex) p.correctCount = (p.correctCount || 0) + 1;
+        else p.wrongCount = (p.wrongCount || 0) + 1;
+      }
+      broadcast(io, roomId);
+    });
+
+    // Senkronize sonraki soru / bitirme onayı
+    socket.on('classroom:quiz_next', ({ roomId, userId } = {}) => {
+      const session = sessions.get(roomId);
+      if (!session || session.phase !== 'quiz' || !userId) return;
+      const uid = String(userId);
+      const accepted = session.participants.filter((p) => p.status === 'accepted');
+
+      if (!session.quizState.nextConfirmedIds.includes(uid)) {
+        session.quizState.nextConfirmedIds.push(uid);
+      }
+
+      const allConfirmed = accepted.every((p) => session.quizState.nextConfirmedIds.includes(p.id));
+      if (allConfirmed) {
+        if (session.quizState.currentIdx < session.quizState.questions.length - 1) {
+          session.quizState.currentIdx += 1;
+          session.quizState.answers = {};
+          session.quizState.nextConfirmedIds = [];
+        } else if ((session.activePresenterIdx || 0) < accepted.length - 1) {
+          // Sıradaki anlatıcıya geç
+          session.activePresenterIdx = (session.activePresenterIdx || 0) + 1;
+          session.ghostDoubts = [];
+          session.groupedDoubts = [];
+          session.phase = 'live';
+        } else {
+          // Tüm anlatıcılar ve mini testler bitti -> istatistik ekranı
+          session.phase = 'results';
+        }
       }
       broadcast(io, roomId);
     });
