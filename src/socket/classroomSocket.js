@@ -13,6 +13,7 @@ function createSession({ roomId, hostId, hostName, title, scheduledTime, studyMi
       questions: [],
       correctCount: 0,
       wrongCount: 0,
+      topicStats: {},
     },
     ...invitedUsers.map((u) => ({
       id: String(u.id),
@@ -25,6 +26,7 @@ function createSession({ roomId, hostId, hostName, title, scheduledTime, studyMi
       questions: [],
       correctCount: 0,
       wrongCount: 0,
+      topicStats: {},
     })),
   ];
 
@@ -200,6 +202,7 @@ export function setupClassroomSocket(io) {
           questions: [],
           correctCount: 0,
           wrongCount: 0,
+      topicStats: {},
         });
       }
 
@@ -254,6 +257,7 @@ export function setupClassroomSocket(io) {
           p.ready = false;
           p.correctCount = 0;
           p.wrongCount = 0;
+          p.topicStats = {};
           i += 1;
         }
       });
@@ -402,8 +406,16 @@ export function setupClassroomSocket(io) {
       session.quizState.answers[uid] = optionIdx;
       const p = session.participants.find((x) => x.id === uid);
       if (p) {
-        if (optionIdx === q.correctIndex) p.correctCount = (p.correctCount || 0) + 1;
-        else p.wrongCount = (p.wrongCount || 0) + 1;
+        const topicName = q.topic || session.quizState.topic || session.winningSubject || "Genel";
+        if (!p.topicStats) p.topicStats = {};
+        if (!p.topicStats[topicName]) p.topicStats[topicName] = { correct: 0, wrong: 0 };
+        if (optionIdx === q.correctIndex) {
+          p.correctCount = (p.correctCount || 0) + 1;
+          p.topicStats[topicName].correct += 1;
+        } else {
+          p.wrongCount = (p.wrongCount || 0) + 1;
+          p.topicStats[topicName].wrong += 1;
+        }
       }
       broadcast(io, roomId);
     });
