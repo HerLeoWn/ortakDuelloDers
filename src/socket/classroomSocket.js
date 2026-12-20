@@ -38,6 +38,7 @@ function createSession({ roomId, hostId, hostName, title, scheduledTime, studyMi
     scheduledTime: scheduledTime || '21:00',
     studyMinutes: Number(studyMinutes) || 25,
     presentMinutes: Number(presentMinutes) || 10,
+    breakMinutes: 10,
     phase: 'lobby', // lobby | lottery | prep | live | qna | extra_review | quiz | results
     winningSubject: initialSubject || 'Türkçe',
     participants,
@@ -385,7 +386,9 @@ export function setupClassroomSocket(io) {
           session.activePresenterIdx = (session.activePresenterIdx || 0) + 1;
           session.ghostDoubts = [];
           session.groupedDoubts = [];
-          session.phase = 'live';
+          session.breakMinutes = 10;
+          session.phase = 'break';
+          session.phaseStartedAt = Date.now();
         } else {
           session.phase = 'results';
         }
@@ -449,11 +452,13 @@ export function setupClassroomSocket(io) {
           session.quizState.answers = {};
           session.quizState.nextConfirmedIds = [];
         } else if ((session.activePresenterIdx || 0) < accepted.length - 1) {
-          // Sıradaki anlatıcıya geç
+          // Sıradaki anlatıcı öncesi 10 dk mola
           session.activePresenterIdx = (session.activePresenterIdx || 0) + 1;
           session.ghostDoubts = [];
           session.groupedDoubts = [];
-          session.phase = 'live';
+          session.breakMinutes = 10;
+          session.phase = 'break';
+          session.phaseStartedAt = Date.now();
         } else {
           // Tüm anlatıcılar ve mini testler bitti -> istatistik ekranı
           session.phase = 'results';
