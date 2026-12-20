@@ -147,4 +147,57 @@ router.post('/explain', async (req, res) => {
   }
 });
 
+
+// Konu başlığına göre opsiyonel olarak yapay zekadan çoktan seçmeli soru üretir
+router.post('/generate', async (req, res) => {
+  const { ownerName = 'Öğrenci', topicName = 'Genel Tekrar', count = 5 } = req.body || {};
+  const safeCount = Math.max(1, Math.min(20, Number(count) || 5));
+
+  try {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+
+    if (apiKey) {
+      const genAI = new GoogleGenerativeAI(apiKey);
+      const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+
+      const prompt = [
+        "Türkiye KPSS/YKS düzeyinde \"" + topicName + "\" konusuyla ilgili tam " + safeCount + " adet özgün, kaliteli çoktan seçmeli soru üret.",
+        "Her soru 5 şıklı (A, B, C, D, E) olsun, birbirinden farklı alt kazanımları ölçsün ve kısa, öğretici bir explanation içersin.",
+        "Sadece geçerli bir JSON dizisi döndür. Markdown kod bloğu veya başka açıklama yazma.",
+        "Format: [{\"text\":\"Soru metni\",\"options\":[\"A) ...\",\"B) ...\",\"C) ...\",\"D) ...\",\"E) ...\"],\"correctIndex\":0,\"explanation\":\"Açıklama\"}]"
+      ].join("\n");
+
+      const result = await model.generateContent(prompt);
+      const rawText = result.response.text();
+      const startIdx = rawText.indexOf('[');
+      const endIdx = rawText.lastIndexOf(']');
+      if (startIdx === -1 || endIdx === -1) throw new Error('Geçerli JSON dizisi bulunamadı.');
+
+      const parsedQuestions = JSON.parse(rawText.slice(startIdx, endIdx + 1));
+      const formatted = parsedQuestions.slice(0, safeCount).map((q, idx) => ({
+        id: "ai-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7) + "-" + idx,
+        sourceOwner: "Yapay Zeka (" + ownerName + ")",
+        subject: topicName,
+        text: q.text,
+        options: Array.isArray(q.options) && q.options.length >= 4 ? q.options : ['A) Şık A', 'B) Şık B', 'C) Şık C', 'D) Şık D', 'E) Şık E'],
+        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
+        explanation: q.explanation || 'Doğru şık soru kökündeki temel yargıyla doğrudan örtüşmektedir.'
+      }));
+
+      return res.json({ questions: formatted, mode: 'ai_generated' });
+    }
+
+    return res.json({
+      questions: buildFallbackQuestions(ownerName, topicName, Math.ceil(safeCount / 3)).slice(0, safeCount),
+      mode: 'fallback'
+    });
+  } catch (err) {
+    console.error('AI Soru Üretim Hatası:', err?.message || err);
+    return res.json({
+      questions: buildFallbackQuestions(ownerName, topicName, Math.ceil(safeCount / 3)).slice(0, safeCount),
+      mode: 'fallback_after_error'
+    });
+  }
+});
+
 export default router;
