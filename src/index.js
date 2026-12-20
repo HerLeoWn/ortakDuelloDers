@@ -12,6 +12,7 @@ import aiRoadmapRoutes from './routes/aiRoadmap.js';
 import notesRoutes from './routes/notes.js';
 import mockExamsRoutes from './routes/mockExams.js';
 import { setupArenaSocket } from './socket/arenaSocket.js';
+import { setupClassroomSocket } from './socket/classroomSocket.js';
 
 dotenv.config();
 const app = express();
@@ -32,5 +33,6 @@ app.use('/api/mock-exams', mockExamsRoutes);
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 
 setupArenaSocket(io);
+setupClassroomSocket(io);
 const PORT = process.env.PORT || 4000;
 initDatabase().then(() => server.listen(PORT, () => console.log(`Port ${PORT} aktif`)));
