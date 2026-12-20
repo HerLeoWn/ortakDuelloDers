@@ -15,7 +15,7 @@ function createSession({ roomId, hostId, hostName, title, scheduledTime, studyMi
     ...invitedUsers.map((u) => ({
       id: String(u.id),
       name: u.name,
-      status: 'pending', // 'pending' | 'accepted' | 'declined'
+      status: 'pending',
       role: 'member',
       vote: null,
       topic: null,
@@ -32,12 +32,12 @@ function createSession({ roomId, hostId, hostName, title, scheduledTime, studyMi
     scheduledTime: scheduledTime || '21:00',
     studyMinutes: Number(studyMinutes) || 25,
     presentMinutes: Number(presentMinutes) || 10,
-    phase: 'lobby', // 'lobby' | 'lottery' | 'prep' | 'live' | 'qna' | 'extra_review' | 'quiz'
+    phase: 'lobby',
     winningSubject: initialSubject || 'Türkçe',
     participants,
     activePresenterIdx: 0,
-    ghostDoubts: [], // { id, userId, userName, topic, text, understoodIds: [], notUnderstoodIds: [] }
-    groupedDoubts: [], // AI ile gruplanmış sorular
+    ghostDoubts: [],
+    groupedDoubts: [],
     phaseStartedAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -50,16 +50,37 @@ function broadcast(io, roomId) {
   io.to(`classroom:${roomId}`).emit('classroom:session_sync', session);
 }
 
+function fallbackGroupDoubts(doubts = []) {
+  const map = new Map();
+  doubts.forEach((d) => {
+    const key = String(d.text || '').toLowerCase().replace(/[^a-zçğıöşü0-9 ]/g, '').trim().slice(0, 32) || 'soru';
+    if (!map.has(key)) {
+      map.set(key, {
+        id: `grp_${map.size}_${Date.now()}`,
+        title: d.text,
+        topic: d.topic || '',
+        count: 0,
+        askers: [],
+        understoodIds: [],
+        notUnderstoodIds: [],
+      });
+    }
+    const g = map.get(key);
+    g.count += 1;
+    if (d.userName && !g.askers.includes(d.userName)) g.askers.push(d.userName);
+    if (d.userId && !g.notUnderstoodIds.includes(String(d.userId))) g.notUnderstoodIds.push(String(d.userId));
+  });
+  return Array.from(map.values()).sort((a, b) => b.count - a.count);
+}
+
 export function setupClassroomSocket(io) {
   io.on('connection', (socket) => {
-    // Mevcut register_online ile kullanıcıyı kendi özel odasına bağla
     socket.on('register_online', ({ userId } = {}) => {
       if (!userId) return;
       socket.data.userId = String(userId);
       socket.join(`user:${String(userId)}`);
     });
 
-    // Grup kur ve seçili arkadaşlara gerçek davet gönder
     socket.on('classroom:create_group', (payload = {}) => {
       const { roomId, hostId, hostName, title, scheduledTime, studyMinutes, presentMinutes, initialSubject, invitedUsers = [] } = payload;
       if (!roomId || !hostId) return;
@@ -70,7 +91,6 @@ export function setupClassroomSocket(io) {
       sessions.set(roomId, session);
       socket.join(`classroom:${roomId}`);
 
-      // Davet edilen HER kullanıcıya kendi odasından canlı bildirim gönder (host hariç)
       invitedUsers.forEach((u) => {
         if (String(u.id) === String(hostId)) return;
         io.to(`user:${String(u.id)}`).emit('classroom:invite_received', {
@@ -88,7 +108,6 @@ export function setupClassroomSocket(io) {
       broadcast(io, roomId);
     });
 
-    // Davet edilen kişinin odaya katılıp Onayla / Reddet cevabı vermesi
     socket.on('classroom:invite_respond', ({ roomId, userId, userName, accepted } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !userId) return;
@@ -111,11 +130,8 @@ export function setupClassroomSocket(io) {
         });
       }
 
-      if (accepted) {
-        socket.join(`classroom:${roomId}`);
-      }
+      if (accepted) socket.join(`classroom:${roomId}`);
 
-      // Host'a ve odaya canlı bildirim
       io.to(`user:${session.hostId}`).emit('classroom:invite_status_toast', {
         roomId,
         userName: userName || existing?.name || 'Bir arkadaşın',
@@ -125,14 +141,12 @@ export function setupClassroomSocket(io) {
       broadcast(io, roomId);
     });
 
-    // Odaya yeniden katılma (sayfa değişirse senkronu korur)
     socket.on('classroom:join_room', ({ roomId } = {}) => {
       if (!roomId || !sessions.has(roomId)) return;
       socket.join(`classroom:${roomId}`);
       socket.emit('classroom:session_sync', sessions.get(roomId));
     });
 
-    // Ders oylaması
     socket.on('classroom:vote_subject', ({ roomId, userId, subject } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !userId || !subject) return;
@@ -141,7 +155,6 @@ export function setupClassroomSocket(io) {
       broadcast(io, roomId);
     });
 
-    // Kura başlatma (sadece onaylayan katılımcılar arasında rastgele konu dağıt)
     socket.on('classroom:start_lottery', ({ roomId, subjectTopics = {} } = {}) => {
       const session = sessions.get(roomId);
       if (!session) return;
@@ -174,7 +187,6 @@ export function setupClassroomSocket(io) {
       broadcast(io, roomId);
     });
 
-    // Faz değiştirme ('prep' | 'live' | 'qna' | 'extra_review' | 'quiz')
     socket.on('classroom:set_phase', ({ roomId, phase, activePresenterIdx } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !phase) return;
@@ -184,18 +196,14 @@ export function setupClassroomSocket(io) {
       broadcast(io, roomId);
     });
 
-    // Soru havuzuna ekleme
     socket.on('classroom:add_questions', ({ roomId, userId, questions = [] } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !userId) return;
       const p = session.participants.find((x) => x.id === String(userId));
-      if (p) {
-        p.questions = [...(p.questions || []), ...questions];
-      }
+      if (p) p.questions = [...(p.questions || []), ...questions];
       broadcast(io, roomId);
     });
 
-    // Anlatıcı "Anlatmaya Hazırım" işaretler
     socket.on('classroom:mark_ready', ({ roomId, userId } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !userId) return;
@@ -204,7 +212,12 @@ export function setupClassroomSocket(io) {
       broadcast(io, roomId);
     });
 
-    // Akıllı tahta (tuval) çizim senkronu
+    // Akıllı tahta gelişmiş senkron (çizim, silgi, şekil, metin, arka plan, undo, temizle)
+    socket.on('classroom:canvas_action', ({ roomId, action } = {}) => {
+      if (!roomId || !action) return;
+      socket.to(`classroom:${roomId}`).emit('classroom:canvas_action', action);
+    });
+
     socket.on('classroom:canvas_draw', ({ roomId, stroke } = {}) => {
       if (!roomId || !stroke) return;
       socket.to(`classroom:${roomId}`).emit('classroom:canvas_draw', stroke);
@@ -215,7 +228,7 @@ export function setupClassroomSocket(io) {
       io.to(`classroom:${roomId}`).emit('classroom:canvas_clear');
     });
 
-    // Hayalet "Anlamadım" notu (anlatıcıya gönderilmez, sunucuda saklanır)
+    // Hayalet notu sunucuda sakla (anlatıcıya gösterme!)
     socket.on('classroom:ghost_doubt', ({ roomId, userId, userName, topic, text } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !text) return;
@@ -228,23 +241,34 @@ export function setupClassroomSocket(io) {
         understoodIds: [],
         notUnderstoodIds: [String(userId)],
       });
-      // Anlatıcı dersi bölünmesin diye sadece sayıyı değil, faz bitince session'ı açıyoruz
       socket.emit('classroom:ghost_saved', { ok: true });
     });
 
-    // Dersi bitir -> Hayalet soruları ve varsa AI gruplarını aç
+    // Dersi bitirmeden önce anlatıcının sunucudaki gerçek hayalet notları çekmesi için
+    socket.on('classroom:get_doubts', ({ roomId } = {}, ack) => {
+      const session = sessions.get(roomId);
+      if (typeof ack === 'function') {
+        ack(session?.ghostDoubts || []);
+      }
+    });
+
     socket.on('classroom:finish_lesson', ({ roomId, groupedDoubts } = {}) => {
       const session = sessions.get(roomId);
       if (!session) return;
-      if (Array.isArray(groupedDoubts)) {
+
+      if (Array.isArray(groupedDoubts) && groupedDoubts.length > 0) {
         session.groupedDoubts = groupedDoubts;
+      } else if (session.ghostDoubts.length > 0) {
+        session.groupedDoubts = fallbackGroupDoubts(session.ghostDoubts);
+      } else {
+        session.groupedDoubts = [];
       }
+
       session.phase = 'qna';
       session.phaseStartedAt = Date.now();
       broadcast(io, roomId);
     });
 
-    // Soru-cevap sırasında "Anladım / Hâlâ Anlamadım" geri bildirimi
     socket.on('classroom:doubt_feedback', ({ roomId, groupId, userId, understood } = {}) => {
       const session = sessions.get(roomId);
       if (!session || !groupId || !userId) return;
