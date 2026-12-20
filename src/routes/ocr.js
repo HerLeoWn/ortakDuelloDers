@@ -244,32 +244,91 @@ Sadece geçerli JSON dizisi döndür:
   }
 });
 
+
+const DOUBT_STOPWORDS = new Set([
+  "anlamadim", "anlamadım", "anlayamadim", "anlayamadım", "anlamadık", "anlamadik",
+  "burayi", "burayı", "kismi", "kısmı", "kismini", "kısmını", "yeri", "konusu", "konusunu",
+  "soru", "sorusu", "biraz", "tam", "hic", "hiç", "cok", "çok", "yine", "tekrar",
+  "nasil", "nasıl", "neden", "niye", "nedir", "mi", "mı", "mu", "mü", "ve", "veya", "ile",
+  "icin", "için", "de", "da", "bu", "su", "şu", "o", "bir", "gibi", "kadar", "daha",
+  "hocam", "lutfen", "lütfen", "karistirdim", "karıştırdım", "kafam", "karisti", "karıştı",
+  "bilmiyorum", "bilmedim", "kacirdim", "kaçırdım", "anlatir", "anlatır", "misin", "mısın", "olarak"
+]);
+
+function extractCoreTokens(text = "") {
+  const cleaned = String(text)
+    .toLocaleLowerCase("tr-TR")
+    .replace(/[^a-zçğıöşü0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const tokens = cleaned
+    .split(" ")
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2 && !DOUBT_STOPWORDS.has(w));
+  return Array.from(new Set(tokens)).sort();
+}
+
+function smartGroupDoubts(doubts = []) {
+  const buckets = [];
+  doubts.forEach((d) => {
+    const tokens = extractCoreTokens(d.text);
+    const tokenSet = new Set(tokens);
+
+    // En az %60 kelime örtüşmesi veya tam aynı çekirdek kelimeler varsa aynı gruba al
+    let best = null;
+    let bestScore = 0;
+    for (const b of buckets) {
+      if (tokens.length === 0 || b.tokens.length === 0) continue;
+      let shared = 0;
+      for (const t of b.tokens) {
+        if (tokenSet.has(t)) shared += 1;
+      }
+      const denom = Math.min(tokens.length, b.tokens.length);
+      const score = denom > 0 ? shared / denom : 0;
+      if (score >= 0.6 && score > bestScore) {
+        best = b;
+        bestScore = score;
+      }
+    }
+
+    if (best) {
+      best.count += 1;
+      if (d.userName && !best.askers.includes(d.userName)) best.askers.push(d.userName);
+      if (d.userId && !best.notUnderstoodIds.includes(String(d.userId))) best.notUnderstoodIds.push(String(d.userId));
+    } else {
+      const displayTitle = tokens.length > 0
+        ? tokens.map((w) => w.charAt(0).toLocaleUpperCase("tr-TR") + w.slice(1)).join(" ")
+        : (d.text || "Genel Soru");
+      buckets.push({
+        id: "grp_" + buckets.length + "_" + Date.now(),
+        title: displayTitle,
+        topic: d.topic || "",
+        count: 1,
+        tokens,
+        askers: d.userName ? [d.userName] : [],
+        understoodIds: [],
+        notUnderstoodIds: d.userId ? [String(d.userId)] : []
+      });
+    }
+  });
+  return buckets
+    .map(({ tokens, ...rest }) => rest)
+    .sort((a, b) => b.count - a.count);
+}
+
 router.post('/group-doubts', async (req, res) => {
   const { doubts = [] } = req.body || {};
   if (!Array.isArray(doubts) || doubts.length === 0) return res.json({ groups: [] });
 
-  const fallbackGroup = () => {
-    const map = new Map();
-    doubts.forEach((d) => {
-      const key = String(d.text || '').toLowerCase().replace(/[^a-zçğıöşü0-9 ]/g, '').trim().slice(0, 32) || 'soru';
-      if (!map.has(key)) {
-        map.set(key, { id: `grp_${map.size}_${Date.now()}`, title: d.text, topic: d.topic || '', count: 0, askers: [], understoodIds: [], notUnderstoodIds: [] });
-      }
-      const g = map.get(key);
-      g.count += 1;
-      if (d.userName && !g.askers.includes(d.userName)) g.askers.push(d.userName);
-      if (d.userId && !g.notUnderstoodIds.includes(String(d.userId))) g.notUnderstoodIds.push(String(d.userId));
-    });
-    return Array.from(map.values()).sort((a, b) => b.count - a.count);
-  };
+  const fallbackGroup = () => smartGroupDoubts(doubts);
 
   try {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey || doubts.length === 1) return res.json({ groups: fallbackGroup(), mode: 'simple' });
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
-    const prompt = `Aşağıdaki öğrenci sorularını analiz et. Aynı veya çok benzer anlamdaki soruları tek bir başlık altında grupla.
+    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash", generationConfig: { responseMimeType: "application/json" } });
+    const prompt = `Aşağıdaki öğrenci notlarını/sorularını analiz et. "anlamadım", "kafam karıştı", "burayı kaçırdım" gibi dolgu ifadelerini ve kelime sırası farklarını yok say; ana kavram/konu başlığına odaklan (örnek: "anlamadım - sözcükte anlam" ve "sözcükte anlam anlamadım" -> TEK grup: "Sözcükte Anlam"). Aynı veya çok benzer anlamdaki soruları tek bir başlık altında grupla.
 Sadece JSON dizisi döndür: [{"title":"Gruplanmış kısa soru","indices":[0,1]}].
 Sorular: ${JSON.stringify(doubts.map((d, i) => ({ i, text: d.text, topic: d.topic })))}`;
 
