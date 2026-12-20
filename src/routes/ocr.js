@@ -200,4 +200,58 @@ router.post('/generate', async (req, res) => {
   }
 });
 
+
+// Hayalet kuyrukta biriken benzer/aynı soruları tek grup altında toplar
+router.post('/group-doubts', async (req, res) => {
+  const { doubts = [] } = req.body || {};
+  if (!Array.isArray(doubts) || doubts.length === 0) return res.json({ groups: [] });
+
+  const fallbackGroup = () => {
+    const map = new Map();
+    doubts.forEach((d) => {
+      const key = String(d.text || "").toLowerCase().replace(/[^a-zçğıöşü0-9 ]/g, "").trim().slice(0, 32) || "soru";
+      if (!map.has(key)) {
+        map.set(key, { id: "grp_" + map.size + "_" + Date.now(), title: d.text, topic: d.topic || "", count: 0, askers: [], understoodIds: [], notUnderstoodIds: [] });
+      }
+      const g = map.get(key);
+      g.count += 1;
+      if (d.userName && !g.askers.includes(d.userName)) g.askers.push(d.userName);
+      if (d.userId && !g.notUnderstoodIds.includes(String(d.userId))) g.notUnderstoodIds.push(String(d.userId));
+    });
+    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  };
+
+  try {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey || doubts.length === 1) return res.json({ groups: fallbackGroup(), mode: "simple" });
+
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+    const prompt = "Aşağıdaki öğrenci sorularını analiz et. Aynı veya çok benzer anlamdaki soruları tek bir başlık altında grupla. Sadece JSON dizisi döndür: [{\"title\":\"Gruplanmış kısa soru\",\"indices\":[0,1]}]. Sorular: " + JSON.stringify(doubts.map((d, i) => ({ i, text: d.text, topic: d.topic })));
+    const result = await model.generateContent(prompt);
+    const raw = result.response.text();
+    const s = raw.indexOf("[");
+    const e = raw.lastIndexOf("]");
+    if (s === -1 || e === -1) throw new Error("JSON bulunamadi");
+    const parsed = JSON.parse(raw.slice(s, e + 1));
+    const groups = parsed.map((g, gi) => {
+      const idxs = Array.isArray(g.indices) ? g.indices : [];
+      const items = idxs.map((idx) => doubts[idx]).filter(Boolean);
+      return {
+        id: "aigrp_" + gi + "_" + Date.now(),
+        title: g.title || (items[0]?.text || "Soru Grubu"),
+        topic: items[0]?.topic || "",
+        count: items.length || 1,
+        askers: Array.from(new Set(items.map((x) => x.userName).filter(Boolean))),
+        understoodIds: [],
+        notUnderstoodIds: Array.from(new Set(items.map((x) => String(x.userId)).filter(Boolean)))
+      };
+    }).sort((a, b) => b.count - a.count);
+    return res.json({ groups: groups.length ? groups : fallbackGroup(), mode: "ai" });
+  } catch (err) {
+    console.error("AI doubt group error:", err?.message || err);
+    return res.json({ groups: fallbackGroup(), mode: "fallback" });
+  }
+});
+
 export default router;
