@@ -83,10 +83,22 @@ const FALLBACK_BANK = [
   }
 ];
 
-function buildFallbackQuestions(ownerName, topicName, countOrFiles) {
+function buildFallbackQuestions(ownerName, topicName, countOrFiles, excludeTexts = []) {
   const count = Math.max(1, Math.min(20, Number(countOrFiles) || 5));
+  const excludedSet = new Set(
+    (Array.isArray(excludeTexts) ? excludeTexts : []).map((t) =>
+      String(t || "").toLowerCase().replace(/\[.*?\]/g, "").trim().slice(0, 60)
+    )
+  );
+  const available = FALLBACK_BANK.filter((item) => {
+    const key = String(item.stem || "").toLowerCase().trim().slice(0, 60);
+    return !excludedSet.has(key);
+  });
+  const pool = available.length > 0 ? available : FALLBACK_BANK;
+  const shuffled = [...pool].sort(() => Math.random() - 0.5);
+
   return Array.from({ length: count }).map((_, i) => {
-    const item = FALLBACK_BANK[i % FALLBACK_BANK.length];
+    const item = shuffled[i % shuffled.length];
     return {
       id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${i}`,
       sourceOwner: `${ownerName} (Yedek Havuz)`,
@@ -195,8 +207,9 @@ Maksimum 4 cümle olsun.`;
 });
 
 router.post('/generate', async (req, res) => {
-  const { ownerName = 'Öğrenci', topicName = 'Genel Tekrar', count = 5 } = req.body || {};
+  const { ownerName = 'Öğrenci', topicName = 'Genel Tekrar', count = 5, excludeTexts = [] } = req.body || {};
   const safeCount = Math.max(1, Math.min(20, Number(count) || 5));
+  const safeExclude = Array.isArray(excludeTexts) ? excludeTexts.slice(-25) : [];
 
   try {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -204,19 +217,46 @@ router.post('/generate', async (req, res) => {
       const genAI = new GoogleGenerativeAI(apiKey);
       const model = genAI.getGenerativeModel({
         model: 'gemini-2.5-flash',
-        generationConfig: { responseMimeType: 'application/json' }
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 1.0,
+          topP: 0.95
+        }
       });
 
+      const angles = [
+        'istisnai durumlar ve tuzak şıklar',
+        'günlük hayattan örnek senaryolar',
+        'kavram karşılaştırması ve fark bulma',
+        'olumsuz soru kökleri (değildir/yoktur/söylenemez)',
+        'öncüllü sorular (I, II, III)'
+      ];
+      const randomAngle = angles[Math.floor(Math.random() * angles.length)];
+      const excludeBlock = safeExclude.length > 0
+        ? `\nDaha önce sorulmuş şu soruları veya bunlara çok benzer olanları KESİNLİKLE tekrar sorma:\n- ${safeExclude.map((t) => String(t).slice(0, 110)).join("\n- ")}`
+        : '';
+
       const prompt = `Türkiye KPSS/YKS düzeyinde "${topicName}" konusuyla ilgili tam ${safeCount} adet BİRBİRİNDEN TAMAMEN FARKLI, özgün çoktan seçmeli soru üret.
+Bu sefer özellikle şu soru tarzına ağırlık ver: ${randomAngle}.
 Her soru farklı bir alt kazanımı ölçsün, aynı cümle veya şablon tekrar etmesin.
-Her soru 5 şıklı (A, B, C, D, E) olsun ve kısa öğretici bir "explanation" içersin.
+Her soru 5 şıklı (A, B, C, D, E) olsun ve kısa öğretici bir "explanation" içersin.${excludeBlock}
 Sadece geçerli JSON dizisi döndür:
 [{"text":"Soru metni","options":["A) ...","B) ...","C) ...","D) ...","E) ..."],"correctIndex":0,"explanation":"Açıklama"}]`;
 
       const result = await model.generateContent(prompt);
       const parsedQuestions = parseJsonArray(result.response.text());
 
-      const formatted = parsedQuestions.slice(0, safeCount).map((q, idx) => ({
+      const seen = new Set(safeExclude.map((t) => String(t).toLowerCase().trim().slice(0, 50)));
+      const unique = parsedQuestions.filter((q) => {
+        const key = String(q?.text || '').toLowerCase().trim().slice(0, 50);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+
+      const finalQuestions = unique.length > 0 ? unique.slice(0, safeCount) : parsedQuestions.slice(0, safeCount);
+
+      const formatted = finalQuestions.map((q, idx) => ({
         id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${idx}`,
         sourceOwner: `Yapay Zeka (${ownerName})`,
         subject: topicName,
@@ -232,13 +272,13 @@ Sadece geçerli JSON dizisi döndür:
     }
 
     return res.json({
-      questions: buildFallbackQuestions(ownerName, topicName, safeCount),
+      questions: buildFallbackQuestions(ownerName, topicName, safeCount, safeExclude),
       mode: 'fallback'
     });
   } catch (err) {
     console.error('AI Soru Üretim Hatası:', err?.message || err);
     return res.json({
-      questions: buildFallbackQuestions(ownerName, topicName, safeCount),
+      questions: buildFallbackQuestions(ownerName, topicName, safeCount, safeExclude),
       mode: 'fallback_after_error'
     });
   }
