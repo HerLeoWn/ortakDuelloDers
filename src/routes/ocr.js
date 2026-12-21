@@ -131,7 +131,7 @@ router.post('/scan-pages', upload.array('pages', 15), async (req, res) => {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (apiKey) {
       const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+      const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite' });
 
       const imageParts = files.map((file) => ({
         inlineData: {
@@ -187,7 +187,7 @@ router.post('/explain', async (req, res) => {
     }
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+    const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite' });
 
     const prompt = `İki öğrenci birlikte KPSS/YKS çalışırken bu soruyu ikisi de yanlış yaptı. Kısa ve öğretici açıkla:
 Soru: ${questionText}
@@ -216,7 +216,7 @@ router.post('/generate', async (req, res) => {
     if (apiKey) {
       const genAI = new GoogleGenerativeAI(apiKey);
       const model = genAI.getGenerativeModel({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         generationConfig: {
           responseMimeType: 'application/json',
           temperature: 1.0,
@@ -367,7 +367,7 @@ router.post('/group-doubts', async (req, res) => {
     if (!apiKey || doubts.length === 1) return res.json({ groups: fallbackGroup(), mode: 'simple' });
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash", generationConfig: { responseMimeType: "application/json" } });
+    const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite", generationConfig: { responseMimeType: "application/json" } });
     const prompt = `Aşağıdaki öğrenci notlarını/sorularını analiz et. "anlamadım", "kafam karıştı", "burayı kaçırdım" gibi dolgu ifadelerini ve kelime sırası farklarını yok say; ana kavram/konu başlığına odaklan (örnek: "anlamadım - sözcükte anlam" ve "sözcükte anlam anlamadım" -> TEK grup: "Sözcükte Anlam"). Aynı veya çok benzer anlamdaki soruları tek bir başlık altında grupla.
 Sadece JSON dizisi döndür: [{"title":"Gruplanmış kısa soru","indices":[0,1]}].
 Sorular: ${JSON.stringify(doubts.map((d, i) => ({ i, text: d.text, topic: d.topic })))}`;
