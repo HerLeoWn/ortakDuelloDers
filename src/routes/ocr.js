@@ -269,155 +269,118 @@ Maksimum 4 cümle olsun.`;
   }
 });
 
+async function fetchChatJsonQuestions(url, apiKey, model, prompt, providerLabel) {
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.9,
+      messages: [{ role: "user", content: prompt }]
+    })
+  });
+  if (!resp.ok) {
+    const t = await resp.text();
+    throw new Error(`${providerLabel} HTTP ${resp.status}: ${t.slice(0, 180)}`);
+  }
+  const data = await resp.json();
+  const content = data?.choices?.[0]?.message?.content || "";
+  return parseJsonArray(content);
+}
+
 router.post('/generate', async (req, res) => {
   const { ownerName = 'Öğrenci', topicName = 'Genel Tekrar', count = 5, excludeTexts = [] } = req.body || {};
   const safeCount = Math.max(1, Math.min(20, Number(count) || 5));
   const safeExclude = Array.isArray(excludeTexts) ? excludeTexts.slice(-25) : [];
 
-  try {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (apiKey) {
-      const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({
-        model: 'gemini-3.5-flash-lite',
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 1.0,
-          topP: 0.95
-        }
-      });
+  const excludeBlock = safeExclude.length > 0
+    ? "\nDaha önce sorulmuş şu soruları KESİNLİKLE tekrar sorma:\n- " + safeExclude.map((t) => String(t).slice(0, 110)).join("\n- ")
+    : "";
 
-      const angles = [
-        'istisnai durumlar ve tuzak şıklar',
-        'günlük hayattan örnek senaryolar',
-        'kavram karşılaştırması ve fark bulma',
-        'olumsuz soru kökleri (değildir/yoktur/söylenemez)',
-        'öncüllü sorular (I, II, III)'
-      ];
-      const randomAngle = angles[Math.floor(Math.random() * angles.length)];
-      const excludeBlock = safeExclude.length > 0
-        ? `\nDaha önce sorulmuş şu soruları veya bunlara çok benzer olanları KESİNLİKLE tekrar sorma:\n- ${safeExclude.map((t) => String(t).slice(0, 110)).join("\n- ")}`
-        : '';
-
-      const prompt = `Türkiye KPSS/YKS düzeyinde "${topicName}" konusuyla ilgili tam ${safeCount} adet BİRBİRİNDEN TAMAMEN FARKLI, özgün çoktan seçmeli soru üret.
-Bu sefer özellikle şu soru tarzına ağırlık ver: ${randomAngle}.
-Her soru farklı bir alt kazanımı ölçsün, aynı cümle veya şablon tekrar etmesin.
-Her soru 5 şıklı (A, B, C, D, E) olsun ve kısa öğretici bir "explanation" içersin.${excludeBlock}
-Sadece geçerli JSON dizisi döndür:
+  const prompt = `Türkiye KPSS/YKS düzeyinde "${topicName}" konusuyla ilgili tam ${safeCount} adet BİRBİRİNDEN TAMAMEN FARKLI, özgün çoktan seçmeli soru üret.
+Her soru farklı bir alt kazanımı ölçsün, 5 şıklı (A, B, C, D, E) olsun ve kısa öğretici bir "explanation" içersin.${excludeBlock}
+Sadece geçerli JSON dizisi döndür, başka açıklama yazma:
 [{"text":"Soru metni","options":["A) ...","B) ...","C) ...","D) ...","E) ..."],"correctIndex":0,"explanation":"Açıklama"}]`;
 
-      const result = await model.generateContent(prompt);
-      const parsedQuestions = parseJsonArray(result.response.text());
+  const formatList = (list, tag, prefix) =>
+    list.slice(0, safeCount).map((q, idx) => ({
+      id: `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${idx}`,
+      sourceOwner: `${tag} (${ownerName})`,
+      subject: topicName,
+      text: q.text,
+      options: Array.isArray(q.options) && q.options.length >= 4
+        ? q.options
+        : ['A) Şık A', 'B) Şık B', 'C) Şık C', 'D) Şık D', 'E) Şık E'],
+      correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
+      explanation: q.explanation || 'Doğru şık soru kökündeki temel yargıyla örtüşmektedir.'
+    }));
 
-      const seen = new Set(safeExclude.map((t) => String(t).toLowerCase().trim().slice(0, 50)));
-      const unique = parsedQuestions.filter((q) => {
-        const key = String(q?.text || '').toLowerCase().trim().slice(0, 50);
-        if (!key || seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-
-      const finalQuestions = unique.length > 0 ? unique.slice(0, safeCount) : parsedQuestions.slice(0, safeCount);
-
-      const formatted = finalQuestions.map((q, idx) => ({
-        id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${idx}`,
-        sourceOwner: `Yapay Zeka (${ownerName})`,
-        subject: topicName,
-        text: q.text,
-        options: Array.isArray(q.options) && q.options.length >= 4
-          ? q.options
-          : ['A) Şık A', 'B) Şık B', 'C) Şık C', 'D) Şık D', 'E) Şık E'],
-        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
-        explanation: q.explanation || 'Doğru şık soru kökündeki temel yargıyla doğrudan örtüşmektedir.'
-      }));
-
-      return res.json({ questions: formatted, mode: 'ai_generated' });
+  // 1) Groq (Hızlı ve ücretsiz)
+  const groqKey = process.env.GROQ_API_KEY?.trim();
+  if (groqKey) {
+    try {
+      const parsed = await fetchChatJsonQuestions(
+        "https://api.groq.com/openai/v1/chat/completions",
+        groqKey,
+        "openai/gpt-oss-120b",
+        prompt,
+        "Groq"
+      );
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return res.json({ questions: formatList(parsed, "Yapay Zeka / Groq", "groq"), mode: "ai_groq" });
+      }
+    } catch (e) {
+      console.error("Groq Soru Hatası:", e?.message || e);
     }
-
-    return res.json({
-      questions: buildFallbackQuestions(ownerName, topicName, safeCount, safeExclude),
-      mode: 'fallback'
-    });
-  } catch (err) {
-    console.error('AI Soru Üretim Hatası:', err?.message || err);
-    return res.json({
-      questions: buildFallbackQuestions(ownerName, topicName, safeCount, safeExclude),
-      mode: 'fallback_after_error'
-    });
   }
-});
 
-
-const DOUBT_STOPWORDS = new Set([
-  "anlamadim", "anlamadım", "anlayamadim", "anlayamadım", "anlamadık", "anlamadik",
-  "burayi", "burayı", "kismi", "kısmı", "kismini", "kısmını", "yeri", "konusu", "konusunu",
-  "soru", "sorusu", "biraz", "tam", "hic", "hiç", "cok", "çok", "yine", "tekrar",
-  "nasil", "nasıl", "neden", "niye", "nedir", "mi", "mı", "mu", "mü", "ve", "veya", "ile",
-  "icin", "için", "de", "da", "bu", "su", "şu", "o", "bir", "gibi", "kadar", "daha",
-  "hocam", "lutfen", "lütfen", "karistirdim", "karıştırdım", "kafam", "karisti", "karıştı",
-  "bilmiyorum", "bilmedim", "kacirdim", "kaçırdım", "anlatir", "anlatır", "misin", "mısın", "olarak"
-]);
-
-function extractCoreTokens(text = "") {
-  const cleaned = String(text)
-    .toLocaleLowerCase("tr-TR")
-    .replace(/[^a-zçğıöşü0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const tokens = cleaned
-    .split(" ")
-    .map((w) => w.trim())
-    .filter((w) => w.length >= 2 && !DOUBT_STOPWORDS.has(w));
-  return Array.from(new Set(tokens)).sort();
-}
-
-function smartGroupDoubts(doubts = []) {
-  const buckets = [];
-  doubts.forEach((d) => {
-    const tokens = extractCoreTokens(d.text);
-    const tokenSet = new Set(tokens);
-
-    // En az %60 kelime örtüşmesi veya tam aynı çekirdek kelimeler varsa aynı gruba al
-    let best = null;
-    let bestScore = 0;
-    for (const b of buckets) {
-      if (tokens.length === 0 || b.tokens.length === 0) continue;
-      let shared = 0;
-      for (const t of b.tokens) {
-        if (tokenSet.has(t)) shared += 1;
+  // 2) OpenRouter
+  const orKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (orKey) {
+    try {
+      const parsed = await fetchChatJsonQuestions(
+        "https://openrouter.ai/api/v1/chat/completions",
+        orKey,
+        "google/gemma-3-27b-it:free",
+        prompt,
+        "OpenRouter"
+      );
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return res.json({ questions: formatList(parsed, "Yapay Zeka / OpenRouter", "or"), mode: "ai_openrouter" });
       }
-      const denom = Math.min(tokens.length, b.tokens.length);
-      const score = denom > 0 ? shared / denom : 0;
-      if (score >= 0.6 && score > bestScore) {
-        best = b;
-        bestScore = score;
-      }
+    } catch (e) {
+      console.error("OpenRouter Soru Hatası:", e?.message || e);
     }
+  }
 
-    if (best) {
-      best.count += 1;
-      if (d.userName && !best.askers.includes(d.userName)) best.askers.push(d.userName);
-      if (d.userId && !best.notUnderstoodIds.includes(String(d.userId))) best.notUnderstoodIds.push(String(d.userId));
-    } else {
-      const displayTitle = tokens.length > 0
-        ? tokens.map((w) => w.charAt(0).toLocaleUpperCase("tr-TR") + w.slice(1)).join(" ")
-        : (d.text || "Genel Soru");
-      buckets.push({
-        id: "grp_" + buckets.length + "_" + Date.now(),
-        title: displayTitle,
-        topic: d.topic || "",
-        count: 1,
-        tokens,
-        askers: d.userName ? [d.userName] : [],
-        understoodIds: [],
-        notUnderstoodIds: d.userId ? [String(d.userId)] : []
+  // 3) Gemini
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (apiKey) {
+    try {
+      const genAI = new GoogleGenerativeAI(apiKey);
+      const model = genAI.getGenerativeModel({
+        model: "gemini-3.5-flash-lite",
+        generationConfig: { responseMimeType: "application/json", temperature: 1.0, topP: 0.95 }
       });
+      const result = await model.generateContent(prompt);
+      const parsed = parseJsonArray(result.response.text());
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return res.json({ questions: formatList(parsed, "Yapay Zeka / Gemini", "gem"), mode: "ai_generated" });
+      }
+    } catch (e) {
+      console.error("Gemini Soru Hatası:", e?.message || e);
     }
+  }
+
+  // 4) En son çare yedek havuz
+  return res.json({
+    questions: buildFallbackQuestions(ownerName, topicName, safeCount, safeExclude),
+    mode: "fallback_after_error"
   });
-  return buckets
-    .map(({ tokens, ...rest }) => rest)
-    .sort((a, b) => b.count - a.count);
-}
+});
 
 router.post('/group-doubts', async (req, res) => {
   const { doubts = [] } = req.body || {};
