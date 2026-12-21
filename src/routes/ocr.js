@@ -137,6 +137,43 @@ async function generateWithFallback(genAI, promptOrParts, generationConfig = und
   throw lastErr;
 }
 
+
+async function generateQuestionsWithOpenRouter(topicName, count, excludeTexts = []) {
+  const orKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (!orKey) throw new Error("OPENROUTER_API_KEY tanimli degil");
+
+  const excludeBlock = excludeTexts.length > 0
+    ? "\nDaha önce sorulan şu soruları KESİNLİKLE tekrar sorma:\n- " + excludeTexts.map((t) => String(t).slice(0, 110)).join("\n- ")
+    : "";
+
+  const prompt = `Türkiye KPSS/YKS düzeyinde "${topicName}" konusuyla ilgili tam ${count} adet BİRBİRİNDEN TAMAMEN FARKLI, özgün çoktan seçmeli soru üret.
+Her soru farklı bir alt kazanımı ölçsün, 5 şıklı (A, B, C, D, E) olsun ve kısa öğretici bir "explanation" içersin.${excludeBlock}
+Sadece geçerli JSON dizisi döndür, başka açıklama yazma:
+[{"text":"Soru metni","options":["A) ...","B) ...","C) ...","D) ...","E) ..."],"correctIndex":0,"explanation":"Açıklama"}]`;
+
+  const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${orKey}`
+    },
+    body: JSON.stringify({
+      model: "google/gemma-3-27b-it:free",
+      temperature: 0.9,
+      messages: [{ role: "user", content: prompt }]
+    })
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`OpenRouter HTTP ${resp.status}: ${errText.slice(0, 200)}`);
+  }
+
+  const data = await resp.json();
+  const content = data?.choices?.[0]?.message?.content || "";
+  return parseJsonArray(content);
+}
+
 function parseJsonArray(rawText) {
   const cleaned = String(rawText || '').replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
   const startIdx = cleaned.indexOf('[');
