@@ -111,6 +111,32 @@ function buildFallbackQuestions(ownerName, topicName, countOrFiles, excludeTexts
   });
 }
 
+
+async function generateWithFallback(genAI, promptOrParts, generationConfig = undefined) {
+  const models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"];
+  let lastErr = null;
+  for (const modelName of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const opts = generationConfig ? { model: modelName, generationConfig } : { model: modelName };
+        const model = genAI.getGenerativeModel(opts);
+        const result = await model.generateContent(promptOrParts);
+        return { result, modelName };
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.message || "");
+        const isTransient = msg.includes("503") || msg.includes("429") || msg.includes("overloaded") || msg.includes("high demand");
+        if (isTransient && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  throw lastErr;
+}
+
 function parseJsonArray(rawText) {
   const cleaned = String(rawText || '').replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
   const startIdx = cleaned.indexOf('[');
